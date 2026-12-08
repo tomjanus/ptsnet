@@ -1,15 +1,28 @@
 language: python
 python:
-  - "3.6"
+  - "3.10"
+  - "3.11"
+  - "3.12"
+
+dist: jammy
+
+addons:
+  apt:
+    packages:
+      - libopenmpi-dev
+      - openmpi-bin
+
+install:
+  - MPICC=mpicc python -m pip install --no-binary=mpi4py -e ".[test]"
 
 script:
-  - pytest
+  - python -m pytest -q
 
-  notifications:
-    email:
-      recipients:
-        - griano@utexas.edu
-      on_success:
-        - never
-      on_failure:
-        - always
+notifications:
+  email:
+    recipients:
+      - griano@utexas.edu
+    on_success:
+      - never
+    on_failure:
+      - always

@@ -1,2 +1,5 @@
 graft ptsnet/examples
 recursive-include ptsnet/results *.json
+recursive-include ptsnet/epanet/Linux *.so
+recursive-include ptsnet/epanet/Darwin *.dylib
+recursive-include ptsnet/epanet/Windows *.dll

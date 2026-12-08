@@ -8,6 +8,7 @@ import numpy as np
 import pdb
 from matplotlib.lines import Line2D
 from ptsnet.results.workspaces import get_tmp_folder
+from ptsnet.utils.wntr_compat import get_network_graph
 
 def plot_wave_speed_error(sim, image_path, intervals=[0,25,50,75,100]):
     if any(np.diff(intervals) < 0): raise ValueError(f"The sequence 'intervals' = {intervals} must be increasing")
@@ -22,7 +23,7 @@ def plot_wave_speed_error(sim, image_path, intervals=[0,25,50,75,100]):
     end_nodes = sim.ss['node'].labels[sim.ss['pipe'].end_node]
     G_pipes_only = list(zip(start_nodes, end_nodes))
     node_coords = {node_name : sim.wn.get_node(node_name).coordinates for node_name in sim.ss['node'].labels}
-    G = sim.wn.get_graph()
+    G = get_network_graph(sim.wn)
 
     pipe_colors = [colors[error_intervals[pipe_name]-1] for pipe_name in sim.ss['pipe'].labels]
     pipe_widths = [widths[error_intervals[pipe_name]-1] for pipe_name in sim.ss['pipe'].labels]

@@ -6,7 +6,6 @@ import os
 
 from tqdm import tqdm
 from collections import deque as dq
-from pkg_resources import resource_filename
 from ptsnet.arrays import ObjArray, Table2D
 from ptsnet.simulation.constants import COEFF_TOL, STEP_JOBS, INIT_JOBS, COMM_JOBS
 from ptsnet.epanet.util import EN

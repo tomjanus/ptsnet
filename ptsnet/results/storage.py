@@ -6,10 +6,10 @@ import time
 import uuid
 import json
 import h5py
+from pathlib import Path
 
 from ptsnet.arrays import Table2D
 from ptsnet.simulation.constants import MEM_POOL_POINTS, PIPE_START_RESULTS, PIPE_END_RESULTS, NODE_RESULTS, POINT_PROPERTIES, G, COEFF_TOL
-from pkg_resources import resource_filename
 from ptsnet.utils.io import get_root_path, walk
 
 class StorageManager:
@@ -17,7 +17,7 @@ class StorageManager:
     def __init__(self, workspace_name, router = None):
         self.root = os.path.join(os.getcwd(), 'workspaces')
         self.workspace_path = os.path.join(self.root, workspace_name)
-        self._module_path = resource_filename(__name__, '')
+        self._module_path = Path(__file__).resolve().parent
         with open( os.path.join(self._module_path,  'metadata.json'), 'r' ) as f:
             self.metadata = json.load(f)
         self.workspace_folders = self.get_workspace_folders()

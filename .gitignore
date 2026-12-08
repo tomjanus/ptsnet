@@ -24,3 +24,5 @@ tests/_*
 tests/*.pdf
 tests/*.png
 log.txt
+
+.skill-manager.json

@@ -79,27 +79,32 @@
 <!-- GETTING STARTED -->
 ## Getting Started
 
-To get a local copy up and running follow these simple steps. PTSNET can be downloaded via pip
+To use the current source, clone the repository and create the supported
+environment. PTSNET can also be installed from PyPI, but the bundled
+environment below is recommended for MPI support.
 
 ### Installation
 
-We highly encourage using a conda environment for the installation, so that dependencies such as OpenMPI don't have to be manually installed.
+The package requires Python 3.10 or newer; CI is configured for Python 3.10,
+3.11, and 3.12. This upgrade has been exercised locally with Python 3.12.7.
+A Conda environment is recommended because it can provide MPI-enabled HDF5
+and MPI libraries needed for distributed runs.
 
-* Install conda
+From a clone of this repository:
 
-  ```sh
-  # Linux
-  https://docs.conda.io/projects/conda/en/latest/user-guide/install/linux.html
-  ```
-  ```sh
-  # Windows
-  https://conda.io/projects/conda/en/latest/user-guide/install/windows.html
-  ```
-* Install the conda environment with all the necessary dependencies, by opening a terminal and running the following commands
-  1. Download [environment.yml](https://raw.githubusercontent.com/gandresr/ptsnet/refs/heads/development/environment.yml)
-  2. Execute `conda activate` to start conda
-  3. Execute `conda env create -f environment.yml`
-  4. Execute `conda activate ptsnet`
+```sh
+conda env create -f environment.yml
+conda activate ptsnet
+python -m pip install -e ".[test]"
+```
+
+The Conda file uses Python 3.12, NumPy 2.2.6, and WNTR 1.5. For a normal
+single-process `pip` installation from a source clone, run
+`python -m pip install .`; install an MPI runtime first. For development and
+tests, use `python -m pip install -e ".[test]"`. Plotting and analytics
+dependencies are available through the `plot` and `analytics` extras.
+Parallel HDF5 output requires an MPI-enabled HDF5 build, which the provided
+Conda environment supplies.
 
 <!-- USAGE EXAMPLES -->
 ## Usage

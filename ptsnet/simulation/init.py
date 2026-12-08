@@ -11,14 +11,16 @@ from ptsnet.simulation.constants import NODE_PROPERTIES, PIPE_PROPERTIES, PUMP_P
 from ptsnet.simulation.validation import check_compatibility
 from ptsnet.arrays.selectors import SelectorSet
 from ptsnet.utils.data import imerge
+from ptsnet.utils.wntr_compat import get_network_graph
 
 from time import time
+
 
 class Initializer:
 
     def __init__(self, inpfile, period = 0, skip_compatibility_check = False, warnings_on = True, _super = None):
         self.wn = get_water_network(inpfile)
-        self.ng = self.wn.get_graph()
+        self.ng = get_network_graph(self.wn)
         self._super = _super
         self.ss = get_initial_conditions(inpfile, period = period, wn = self.wn)
         self.num_points = 0
@@ -276,7 +278,7 @@ def get_initial_conditions(inpfile, period = 0, wn = None):
     if wn is None:
         wn = get_water_network(inpfile)
 
-    network_graph = wn.get_graph()
+    network_graph = get_network_graph(wn)
     EPANET = ENepanet()
     EPANET.ENopen(inpfile, rptfile, outfile)
     EPANET.ENopenH()

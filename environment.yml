@@ -2,21 +2,18 @@ name: ptsnet
 channels:
   - conda-forge
 dependencies:
-  - python=3.9
+  - python=3.12
   - pip
-  - numpy=1.23.0
+  - numpy=2.2.6
+  - setuptools>=81
   - tqdm
   - scipy
-  - pandas
+  - pandas>=2.0
+  - networkx>=3.0
   - mpi4py
   - numba
   - jupyter
   - matplotlib
-  - networkx
-  - h5py>=2.9=mpi*
+  - h5py>=3.12=mpi*
+  - wntr>=1.5,<2
   - kneed
-  # Add your conda-specific packages here
-  - pip:
-    - wntr==0.5.0
-    - ptsnet
-    # Add your pip-specific packages here

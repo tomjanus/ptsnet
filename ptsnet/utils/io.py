@@ -1,16 +1,13 @@
 import numpy as np
 import os, subprocess
-
-from pkg_resources import resource_filename
+from pathlib import Path
 
 def run_shell(command):
     subprocess.run(command.split(' '))
 
 def get_root_path():
-    rpath = resource_filename(__name__, '')
-    token = 'ptsnet'
-    idx = rpath.rfind(token)
-    return rpath[:idx+len(token)]
+    """Return the filesystem path to the installed PTSNET package."""
+    return str(Path(__file__).resolve().parents[1])
 
 def get_examples_path():
     return os.path.join(get_root_path(), 'examples')

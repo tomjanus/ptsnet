@@ -16,16 +16,19 @@ from __future__ import print_function
 import ctypes, os, sys
 from ctypes import byref
 import os.path
-from pkg_resources import resource_filename
 import platform
-epanet_toolkit = 'wntr.epanet.toolkit'
+from pathlib import Path
 
-if os.name in ['nt','dos']:
-    libepanet = resource_filename(__name__,'Windows/epanet2.dll')
-elif sys.platform in ['darwin']:
-    libepanet = resource_filename(__name__,'Darwin/libepanet.dylib')
-else:
-    libepanet = resource_filename(__name__,'Linux/libepanet2.so')
+_EPANET_DIRECTORY = Path(__file__).resolve().parent
+
+
+def _library_path(name):
+    """Return a path to one of the EPANET libraries bundled with PTSNET."""
+    if os.name in ['nt', 'dos']:
+        return _EPANET_DIRECTORY / 'Windows' / f'{name}.dll'
+    if sys.platform == 'darwin':
+        return _EPANET_DIRECTORY / 'Darwin' / f'lib{name}.dylib'
+    return _EPANET_DIRECTORY / 'Linux' / f'lib{name}.so'
 
 import logging
 logger = logging.getLogger(__name__)
@@ -123,23 +126,22 @@ class ENepanet():
         libnames = ['epanet2_x86','epanet2','epanet']
         if '64' in platform.machine():
             libnames.insert(0, 'epanet2_amd64')
+        errors = []
         for lib in libnames:
             try:
                 if os.name in ['nt','dos']:
-                    libepanet = resource_filename(epanet_toolkit,'Windows/%s.dll' % lib)
-                    self.ENlib = ctypes.windll.LoadLibrary(libepanet)
+                    self.ENlib = ctypes.windll.LoadLibrary(str(_library_path(lib)))
                 elif sys.platform in ['darwin']:
-                    libepanet = resource_filename(epanet_toolkit,'Darwin/lib%s.dylib' % lib)
-                    self.ENlib = ctypes.cdll.LoadLibrary(libepanet)
+                    self.ENlib = ctypes.cdll.LoadLibrary(str(_library_path(lib)))
                 else:
-                    libepanet = resource_filename(epanet_toolkit,'Linux/lib%s.so' % lib)
-                    self.ENlib = ctypes.cdll.LoadLibrary(libepanet)
+                    self.ENlib = ctypes.cdll.LoadLibrary(str(_library_path(lib)))
                 return # OK!
-            except Exception as E1:
-                if lib == libnames[-1]:
-                    raise E1
-                pass
-        return
+            except OSError as error:
+                errors.append(error)
+        paths = ", ".join(str(_library_path(name)) for name in libnames)
+        raise OSError(
+            "Unable to load a bundled PTSNET EPANET library. Tried: " + paths
+        ) from errors[-1]
 
     def isOpen(self):
         """Checks to see if the file is open"""

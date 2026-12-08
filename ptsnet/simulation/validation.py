@@ -2,13 +2,14 @@ import numpy as np
 
 from ptsnet.epanet.util import EN
 from ptsnet.simulation.constants import TOL
+from ptsnet.utils.wntr_compat import get_network_graph
 
 class ModelError(Exception):
     pass
 
 def check_compatibility(wn, ss):
 
-    min_degree = min(wn.get_graph().degree)
+    min_degree = min(get_network_graph(wn).degree)
     if min_degree[1] == 0:
         raise ModelError("node '%s' is isolated" % min_degree[0])
 

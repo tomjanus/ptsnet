@@ -6,9 +6,18 @@ from ptsnet.parallel.partitioning import even, get_partition
 from ptsnet.simulation.constants import MEM_POOL_POINTS, PIPE_START_RESULTS, PIPE_END_RESULTS, NODE_RESULTS, CLOSED_PROTECTION_RESULTS, POINT_PROPERTIES, G
 from ptsnet.utils.data import is_array
 from ptsnet.arrays.selectors import SelectorSet
-from ptsnet.simulation.funcs import run_general_junction, run_interior_step, run_pump_step, run_valve_step, run_open_protections, run_closed_protections
+from ptsnet.simulation.funcs import (
+    run_general_junction,
+    run_interior_step,
+    run_interior_step_quasi_steady,
+    run_pump_step,
+    run_valve_step,
+    run_open_protections,
+    run_closed_protections,
+)
 from ptsnet.profiler.profiler import Profiler
 from ptsnet.simulation.interior import select_owned_pipe_points
+from ptsnet.simulation.friction import quasi_steady_resistance
 
 class Worker:
     def __init__(self, **kwargs):
@@ -20,6 +29,7 @@ class Worker:
         self.global_where = kwargs['where']
         self.time_step = kwargs['time_step']
         self.time_steps = kwargs['time_steps']
+        self.friction_model = kwargs.get('friction_model', 'steady')
         self.mem_pool_points = None
         self.point_properties = None
         self.num_nodes = 0 # number of nodes in worker
@@ -318,6 +328,11 @@ class Worker:
         self.point_properties.B[start:end] = self.ss['pipe'].wave_speed[pipe] / (G * self.ss['pipe'].area[pipe])
         self.point_properties.R[start:end] = self.ss['pipe'].ffactor[pipe] * self.ss['pipe'].dx[pipe] / \
             (2 * G * self.ss['pipe'].diameter[pipe] * self.ss['pipe'].area[pipe] ** 2)
+        if self.friction_model == 'quasi-steady':
+            self.point_properties.diameter[start:end] = self.ss['pipe'].diameter[pipe]
+            self.point_properties.area[start:end] = self.ss['pipe'].area[pipe]
+            self.point_properties.dx[start:end] = self.ss['pipe'].dx[pipe]
+            self.point_properties.relative_roughness[start:end] = self.ss['pipe'].relative_roughness[pipe]
         per_unit_hl = self.ss['pipe'].head_loss[pipe] / self.ss['pipe'].segments[pipe]
         self.mem_pool_points.head[start:end,0] = shead - per_unit_hl*npoints
 
@@ -396,9 +411,25 @@ class Worker:
         Q1 = self.mem_pool_points.flowrate[:,t1]
         H1 = self.mem_pool_points.head[:,t1]
 
+        # The first MOC update starts from steady conditions. Keep the
+        # original steady factor for that update, then use local flow state.
+        if self.friction_model == 'quasi-steady' and t > 1:
+            self.point_properties.R[:] = quasi_steady_resistance(
+                Q0,
+                self.point_properties.diameter,
+                self.point_properties.area,
+                self.point_properties.dx,
+                self.point_properties.relative_roughness,
+            )
+
         ###
         self.profiler.start('run_interior_step')
-        run_interior_step(
+        interior_step = (
+            run_interior_step_quasi_steady
+            if self.friction_model == 'quasi-steady'
+            else run_interior_step
+        )
+        interior_step(
             Q0, H0, Q1, H1,
             self.point_properties.B,
             self.point_properties.R,

@@ -8,6 +8,7 @@ from ptsnet.epanet.toolkit import ENepanet
 from ptsnet.epanet.util import EN, FlowUnits, HydParam, to_si
 from ptsnet.simulation.constants import G, TOL, FLOOR_FFACTOR, CEIL_FFACTOR, DEFAULT_FFACTOR
 from ptsnet.simulation.constants import NODE_PROPERTIES, PIPE_PROPERTIES, PUMP_PROPERTIES, VALVE_PROPERTIES, OPEN_PROTECTION_PROPERTIES, CLOSED_PROTECTION_PROPERTIES
+from ptsnet.simulation.friction import KINEMATIC_VISCOSITY, calibrate_relative_roughness
 from ptsnet.simulation.validation import check_compatibility
 from ptsnet.arrays.selectors import SelectorSet
 from ptsnet.utils.data import imerge
@@ -18,11 +19,17 @@ from time import time
 
 class Initializer:
 
-    def __init__(self, inpfile, period = 0, skip_compatibility_check = False, warnings_on = True, _super = None):
+    def __init__(self, inpfile, period = 0, skip_compatibility_check = False, warnings_on = True,
+        friction_model = 'steady', _super = None):
         self.wn = get_water_network(inpfile)
         self.ng = get_network_graph(self.wn)
         self._super = _super
-        self.ss = get_initial_conditions(inpfile, period = period, wn = self.wn)
+        self.ss = get_initial_conditions(
+            inpfile,
+            period=period,
+            wn=self.wn,
+            friction_model=friction_model,
+        )
         self.num_points = 0
         self.num_segments = 0
         self.where = None
@@ -267,7 +274,7 @@ def get_water_network(inpfile):
     ENFile = InpFile()
     return ENFile.read(inpfile)
 
-def get_initial_conditions(inpfile, period = 0, wn = None):
+def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'steady'):
 
     # EPANET initialization
 
@@ -312,6 +319,7 @@ def get_initial_conditions(inpfile, period = 0, wn = None):
         EPANET.ENrunH()
 
     flow_units = FlowUnits(EPANET.ENgetflowunits())
+    darcy_weisbach = wn.options.hydraulic.headloss.lower() in ('d-w', 'darcy-weisbach')
 
     # Retrieve node conditions
     for i in range(1, wn.num_nodes+1):
@@ -385,6 +393,9 @@ def get_initial_conditions(inpfile, period = 0, wn = None):
         if link.link_type == 'Pipe':
             pipe_labels.append(link.name)
             ss[ltype].length[k] = link.length
+            if friction_model == 'quasi-steady' and darcy_weisbach:
+                # WNTR stores pipe roughness as SI metres for D-W models.
+                ss[ltype].roughness[k] = link.roughness
         elif link.link_type == 'Pump':
             pump_labels.append(link.name)
             ss[ltype].initial_status[k] = link.initial_status
@@ -431,6 +442,19 @@ def get_initial_conditions(inpfile, period = 0, wn = None):
     ss['pipe'].ffactor[idx] = \
         (2*G*ss['pipe'].diameter[idx] * ss['pipe'].head_loss[idx]) \
             / (ss['pipe'].length[idx] * ss['pipe'].velocity[idx]**2)
+
+    if friction_model == 'quasi-steady':
+        for pipe in range(len(ss['pipe'].diameter)):
+            diameter = ss['pipe'].diameter[pipe]
+            velocity = abs(ss['pipe'].velocity[pipe])
+            reynolds = velocity * diameter / KINEMATIC_VISCOSITY
+            roughness = ss['pipe'].roughness[pipe]
+            ss['pipe'].relative_roughness[pipe] = calibrate_relative_roughness(
+                initial_friction_factor=ss['pipe'].ffactor[pipe],
+                reynolds=reynolds,
+                diameter=diameter,
+                input_roughness=roughness if roughness > 0.0 else None,
+            )
 
     # ss['pipe'].ffactor[ss['pipe'].ffactor >= CEIL_FFACTOR] = CEIL_FFACTOR
     # ss['pipe'].ffactor[ss['pipe'].ffactor <= FLOOR_FFACTOR] = FLOOR_FFACTOR

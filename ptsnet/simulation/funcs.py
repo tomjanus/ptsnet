@@ -33,6 +33,24 @@ def run_interior_step(Q0, H0, Q1, H1, B, R, Cp, Bp, Cm, Bm,
         H1[i] = (Cp[i]*Bm[i] + Cm[i]*Bp[i]) / (Bp[i] + Bm[i])
         Q1[i] = (Cp[i] - Cm[i]) / (Bp[i] + Bm[i])
 
+
+@jit(nopython = True)
+def run_interior_step_quasi_steady(Q0, H0, Q1, H1, B, R, Cp, Bp, Cm, Bm,
+    has_plus, has_minus):
+    """Solve interior points using local quasi-steady friction coefficients."""
+    Cm[0] = H0[1] - B[0]*Q0[1]
+    Cp[-1] = H0[-2] + B[-2]*Q0[-2]
+    Bm[0] = B[0] + R[1]*abs(Q0[1])
+    Bp[-1] = B[-2] + R[-2]*abs(Q0[-2])
+
+    for i in range(1, len(Q0)-1):
+        Cm[i] = (H0[i+1] - B[i]*Q0[i+1]) * has_minus[i]
+        Bm[i] = (B[i] + R[i+1]*abs(Q0[i+1])) * has_minus[i]
+        Cp[i] = (H0[i-1] + B[i]*Q0[i-1]) * has_plus[i]
+        Bp[i] = (B[i] + R[i-1]*abs(Q0[i-1])) * has_plus[i]
+        H1[i] = (Cp[i]*Bm[i] + Cm[i]*Bp[i]) / (Bp[i] + Bm[i])
+        Q1[i] = (Cp[i] - Cm[i]) / (Bp[i] + Bm[i])
+
 def run_general_junction(H0, Q1, H1, E1, D1, Cp, Bp, Cm, Bm, Ke, Kd, Z, where):
     """Solves flow and head for boundary points attached to nodes
 

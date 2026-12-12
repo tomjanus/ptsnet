@@ -56,6 +56,8 @@ PIPE_PROPERTIES = {
     'head_loss' : float, #
     'direction' : int, #
     'ffactor' : float, #
+    'roughness' : float, #
+    'relative_roughness' : float, #
     'dx' : float, #
     'type' : int, #
     'is_inline' : bool, #
@@ -130,6 +132,10 @@ SURGE_PROTECTION_TYPES = {
 POINT_PROPERTIES = {
     'B' : float,
     'R' : float,
+    'diameter' : float,
+    'area' : float,
+    'dx' : float,
+    'relative_roughness' : float,
     'Bm' : float,
     'Bp' : float,
     'Cm' : float,

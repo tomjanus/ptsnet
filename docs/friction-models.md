@@ -37,21 +37,64 @@ The benchmark copies the INP into its temporary working directory so EPANET
 report files do not appear beside the repository example. It warms up Numba,
 then reports full simulation initialization and run time for each measured
 repetition. The script accepts
-`--friction-model steady` or `--friction-model quasi-steady` for like-for-like
-measurements of those modes. The unsteady model was added separately and has
-not been benchmarked here.
+`--friction-model steady`, `--friction-model quasi-steady`, or
+`--friction-model unsteady` for measurements of the active models.
 
-The post-change measurements below use the same case and Python environment:
+The post-change measurements below use the same case and Python/package
+versions as the recorded baseline. Three measured runs were taken per mode:
 
 | Model | Warm-up runtime | Measured runtimes (3 runs) | Median |
 | --- | ---: | --- | ---: |
-| `steady` | 0.3070 s | 0.0409 s, 0.0397 s, 0.0418 s | 0.0409 s |
-| `quasi-steady` | 0.3384 s | 0.0466 s, 0.0453 s, 0.0454 s | 0.0454 s |
+| `steady` | 0.3102 s | 0.0406 s, 0.0392 s, 0.0415 s | 0.0406 s |
+| `quasi-steady` | 0.3378 s | 0.0458 s, 0.0444 s, 0.0450 s | 0.0450 s |
+| `unsteady` | 0.6241 s | 0.2937 s, 0.3103 s, 0.3170 s | 0.3103 s |
 
-These are local measurements only. The quasi-steady median was about 11% above
-the post-change steady median in this small case; this is not a general
-performance estimate. The higher quasi-steady warm-up includes compilation of
-the additional local friction kernels.
+Reproduce the current measurements with:
+
+```sh
+python benchmarks/benchmark_friction.py --friction-model steady --repeats 3
+python benchmarks/benchmark_friction.py --friction-model quasi-steady --repeats 3
+python benchmarks/benchmark_friction.py --friction-model unsteady --repeats 3
+```
+
+The current host was Linux 7.0.0-44-generic (x86_64), with an 11th Gen Intel
+Core i9-11950H CPU. The original baseline record did not include host hardware,
+so hardware equality with that earlier run cannot be confirmed. These timings
+are local observations from this short case, not general performance estimates;
+machine load and runtime environment can affect them. No speedup or general
+performance claim is inferred from this comparison. Warm-up includes Numba
+compilation and is reported separately.
+
+## Serial and MPI consistency check
+
+The optional integration check compares the midpoint `head` and `flowrate`
+histories at `LINK-1` for the TNET3 valve-closure case across serial and
+two-rank runs in all three friction modes. It checks every sampled value with
+`rtol=1e-8` and `atol=1e-8`. The test skips when either `mpi4py` or `mpiexec` is
+unavailable. Run it from the repository root with:
+
+```sh
+python -m pytest -q tests/integration/test_distributed_friction.py
+```
+
+The test invokes the serial runner and, for each mode, a two-rank run equivalent
+to the following serial and MPI commands (the test also writes the resulting
+JSON files in its temporary directory):
+
+```sh
+python tests/integration/run_friction_case.py \
+  --friction-model unsteady --output /tmp/friction-serial.json
+mpiexec -n 2 python tests/integration/run_friction_case.py \
+  --friction-model unsteady --output /tmp/friction-mpi.json
+```
+
+The runner writes only rank zero's selected histories to JSON. In the
+development environment used for this check, Python was 3.13.5, mpi4py was
+4.1.2, and the launcher was Open MPI 4.1.6. All three friction modes passed
+serial-versus-two-rank comparisons (3 integration tests passed; the full suite
+passed 41 tests). The test covers a single small network, two ranks, and one
+selected interior location; it does not establish scaling or consistency for
+all network partitions and sizes.
 
 ## Selecting a model
 

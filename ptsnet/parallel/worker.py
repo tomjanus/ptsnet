@@ -10,6 +10,7 @@ from ptsnet.simulation.funcs import (
     run_general_junction,
     run_interior_step,
     run_interior_step_quasi_steady,
+    run_interior_step_unsteady,
     run_pump_step,
     run_valve_step,
     run_open_protections,
@@ -17,7 +18,10 @@ from ptsnet.simulation.funcs import (
 )
 from ptsnet.profiler.profiler import Profiler
 from ptsnet.simulation.interior import select_owned_pipe_points
-from ptsnet.simulation.friction import quasi_steady_resistance
+from ptsnet.simulation.friction import (
+    iab_friction_gradient,
+    quasi_steady_resistance,
+)
 
 class Worker:
     def __init__(self, **kwargs):
@@ -328,7 +332,7 @@ class Worker:
         self.point_properties.B[start:end] = self.ss['pipe'].wave_speed[pipe] / (G * self.ss['pipe'].area[pipe])
         self.point_properties.R[start:end] = self.ss['pipe'].ffactor[pipe] * self.ss['pipe'].dx[pipe] / \
             (2 * G * self.ss['pipe'].diameter[pipe] * self.ss['pipe'].area[pipe] ** 2)
-        if self.friction_model == 'quasi-steady':
+        if self.friction_model in ('quasi-steady', 'unsteady'):
             self.point_properties.diameter[start:end] = self.ss['pipe'].diameter[pipe]
             self.point_properties.area[start:end] = self.ss['pipe'].area[pipe]
             self.point_properties.dx[start:end] = self.ss['pipe'].dx[pipe]
@@ -413,7 +417,7 @@ class Worker:
 
         # The first MOC update starts from steady conditions. Keep the
         # original steady factor for that update, then use local flow state.
-        if self.friction_model == 'quasi-steady' and t > 1:
+        if self.friction_model in ('quasi-steady', 'unsteady') and t > 1:
             self.point_properties.R[:] = quasi_steady_resistance(
                 Q0,
                 self.point_properties.diameter,
@@ -422,23 +426,57 @@ class Worker:
                 self.point_properties.relative_roughness,
             )
 
+        friction_head = None
+        if self.friction_model == 'unsteady':
+            area = self.point_properties.area
+            velocity = Q0 / area
+            previous_velocity = Q1 / area
+            wave_speed = self.point_properties.B * G * area
+            friction_gradient = iab_friction_gradient(
+                velocity,
+                previous_velocity,
+                self.point_properties.diameter,
+                wave_speed,
+                self.point_properties.dx,
+                self.time_step,
+                self.points,
+                self.global_where.points['to_pipes'][self.points],
+                first_step=(t == 1),
+            )
+            # J_u is a head-loss gradient (m/m); integrate it along a
+            # characteristic over a*dt to obtain a head increment (m).
+            friction_head = wave_speed * self.time_step * friction_gradient
+
         ###
         self.profiler.start('run_interior_step')
-        interior_step = (
-            run_interior_step_quasi_steady
-            if self.friction_model == 'quasi-steady'
-            else run_interior_step
-        )
-        interior_step(
-            Q0, H0, Q1, H1,
-            self.point_properties.B,
-            self.point_properties.R,
-            self.point_properties.Cp,
-            self.point_properties.Bp,
-            self.point_properties.Cm,
-            self.point_properties.Bm,
-            self.point_properties.has_plus,
-            self.point_properties.has_minus)
+        if self.friction_model == 'unsteady':
+            run_interior_step_unsteady(
+                Q0, H0, Q1, H1,
+                self.point_properties.B,
+                self.point_properties.R,
+                self.point_properties.Cp,
+                self.point_properties.Bp,
+                self.point_properties.Cm,
+                self.point_properties.Bm,
+                self.point_properties.has_plus,
+                self.point_properties.has_minus,
+                friction_head)
+        else:
+            interior_step = (
+                run_interior_step_quasi_steady
+                if self.friction_model == 'quasi-steady'
+                else run_interior_step
+            )
+            interior_step(
+                Q0, H0, Q1, H1,
+                self.point_properties.B,
+                self.point_properties.R,
+                self.point_properties.Cp,
+                self.point_properties.Bp,
+                self.point_properties.Cm,
+                self.point_properties.Bm,
+                self.point_properties.has_plus,
+                self.point_properties.has_minus)
         self.profiler.stop('run_interior_step')
         ###
 

@@ -169,8 +169,8 @@ python simulation.py
 For more examples, please refer to the [jupyter notebooks](https://github.com/gandresr/ptsnet/tree/development/publication).
 
 See the [friction-model guide](docs/friction-models.md) for the steady default,
-the optional quasi-steady Darcy–Weisbach mode, its assumptions, and a
-reproducible performance comparison.
+the quasi-steady Darcy–Weisbach and corrected IAB unsteady modes, their
+assumptions, limitations, and supporting evidence.
 
 
 

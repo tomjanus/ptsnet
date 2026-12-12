@@ -2,10 +2,11 @@
 
 PTSNet retains its existing fixed steady Darcy–Weisbach friction by default.
 The optional quasi-steady mode updates the Darcy friction factor from each
-computational point's local Reynolds number while preserving the signed
-\(V|V|\) resistance term. This page documents the implementation and its
-assumptions; solver comparisons are code-to-code checks, not experimental
-validation.
+computational point's local Reynolds number. The corrected unsteady mode
+retains that Darcy contribution and adds the Vítkovský-modified
+Brunone instantaneous-acceleration (IAB) term. This page documents the
+equations, units, implementation assumptions, and limitations; solver
+comparisons are code-to-code checks, not experimental validation.
 
 ## Pre-change performance baseline
 
@@ -36,8 +37,9 @@ The benchmark copies the INP into its temporary working directory so EPANET
 report files do not appear beside the repository example. It warms up Numba,
 then reports full simulation initialization and run time for each measured
 repetition. The script accepts
-`--friction-model steady` or `--friction-model quasi-steady` for later
-like-for-like measurements.
+`--friction-model steady` or `--friction-model quasi-steady` for like-for-like
+measurements of those modes. The unsteady model was added separately and has
+not been benchmarked here.
 
 The post-change measurements below use the same case and Python environment:
 
@@ -63,9 +65,11 @@ sim = PTSNETSimulation(
 )
 ```
 
-The accepted values are `"steady"` and `"quasi-steady"`. Omitting the option
-selects `"steady"`. Other values raise `ValueError` during settings
-construction. The steady mode continues to use the fixed initial Darcy factor.
+The accepted values are `"steady"`, `"quasi-steady"`, and `"unsteady"`.
+Omitting the option selects `"steady"`. Other values raise `ValueError` during
+settings construction. The steady mode continues to use the fixed initial
+Darcy factor. Unsteady mode combines the quasi-steady Darcy resistance with
+the IAB source documented below.
 
 ## Quasi-steady friction
 
@@ -111,7 +115,9 @@ f &= X_1+r\left(X_2+r(X_3+rX_4)\right).
 
 At \(Re=2000\) the laminar expression is used; at \(Re=4000\) the turbulent
 expression is used. At zero velocity the factor and drag are zero, avoiding
-division by zero.
+division by zero. The regime equations and interpolation follow the EPANET 2.2
+User Manual and analysis algorithms (Rossman et al., 2020, reference 3; [EPA
+EPANET algorithm notes](https://usepa.github.io/EPANET2.2/12_analysis_algorithms.html)).
 
 The pointwise resistance coefficient supplied to the existing MOC
 characteristic kernel is
@@ -140,6 +146,8 @@ WNTR converts an INP's Darcy–Weisbach roughness to metres from EPANET's
 flow-unit convention; PTSNet forms relative roughness from that SI value.
 Calibration searches the EPANET correlations over \(0\le\epsilon/D\le1\);
 this is an implementation bound, not a physical limit on roughness.
+This hybrid calibration and local Reynolds update follows the documented
+quasi-steady friction approach in Bentley HAMMER (reference 4).
 
 Roughness cannot be inferred from a laminar initial factor. In that case the
 same input-roughness / smooth-pipe fallback applies. For an initially
@@ -154,6 +162,86 @@ does not model transient wall shear, convolution history, or
 acceleration-dependent unsteady friction. The fixed viscosity is not
 temperature-dependent. Agreement with another implementation is a software
 comparison, not experimental validation.
+
+## Corrected unsteady friction
+
+The `"unsteady"` selector uses the Vítkovský sign-corrected, instantaneous
+acceleration form of the Brunone model (Brunone et al., 2000; Bergant et al.,
+2001; Vítkovský et al., 2006; references 7, 9, and 10). Its total source
+contains the same quasi-steady Darcy contribution described above and the
+IAB gradient
+
+\[
+J_{\mathrm{IAB}} = \frac{k}{2g}
+\left(
+\frac{\partial V}{\partial t}
+-a\,\operatorname{sign}(V)
+\left|\frac{\partial V}{\partial x}\right|
+\right),
+\qquad k=\frac{\sqrt{C^*}}{2}.
+\]
+
+Here \(V=Q/A\) is signed velocity in m/s, \(a\) is wave speed in m/s, \(g\)
+is gravitational acceleration in m/s², and \(J_{\mathrm{IAB}}\) is a
+dimensionless head-loss gradient (m/m), not a head loss in metres. The
+temporal acceleration uses adjacent time levels,
+\((V^n-V^{n-1})/\Delta t\). It is set to zero for the first MOC update, which
+starts from steady initial conditions. Spatial acceleration uses local
+neighboring points: a centered difference inside a pipe and a one-sided
+difference at its endpoints. No stencil crosses a pipe boundary. PTSNet's
+uniform pipe mesh supplies the spatial spacing.
+
+The Vardy shear-decay coefficient is
+
+\[
+C^* =
+\begin{cases}
+0.00476, & Re \le 2000,\\[2pt]
+\displaystyle\frac{7.41}{Re^{\log_{10}(14.3/Re^{0.05})}}, & Re > 2000,
+\end{cases}
+\qquad Re=\frac{|V|D}{\nu}.
+\]
+
+PTSNet adopts the laminar value \(0.00476\). Jensen et al. (2018, reference 6)
+print \(0.000476\) in the paper's main-text equation but use \(0.00476\) in their
+appendix implementation; this is an apparent factor-of-ten discrepancy. The
+adopted value is the agreed implementation choice, consistent with the value
+in Jensen et al.'s appendix code, and is explicitly covered by the formula tests.
+
+The IAB gradient is integrated along each MOC characteristic over its
+time-step travel distance. Its velocity-scale contribution is
+\(g\Delta t J_{\mathrm{IAB}}\); equivalently, its characteristic head
+increment is \(a\Delta t J_{\mathrm{IAB}}\) metres. PTSNet subtracts this
+increment from the plus-characteristic compatibility constant and adds it to
+the minus-characteristic constant. The same modified compatibility constants
+are used by interior points and the existing node, reservoir, tank, valve,
+pump, and dead-end boundary solvers. The Darcy component continues to use the
+existing local quasi-steady MOC resistance, so the steady and quasi-steady
+selectors are unchanged.
+
+Only current and previous local flow state is needed for the temporal
+difference; the solver's two-column state buffer already holds these adjacent
+levels. Spatial stencils use neighboring points supplied by the existing point
+partition/dependency mechanism. The model adds no duration-sized per-point
+history, global flow gather, or additional inter-worker communication.
+This is consistent with the local vectorized and distributed MOC design
+described for PTSNet (references 1 and 2).
+
+This instantaneous model is an approximation, not a convolution-based
+frequency-dependent wall-shear model. It does not represent fluid-structure
+interaction, cavitation, two-phase flow, or temperature-dependent viscosity.
+The laminar coefficient discrepancy above is retained transparently rather
+than treated as experimentally resolved. Neither formula tests nor agreement
+between software implementations establish experimental accuracy.
+
+Run the local formula and solver regressions with:
+
+```sh
+python -m pytest -q tests/test_friction.py
+```
+
+The PTSNet test suite can be run with `python -m pytest -q`. These are
+code-verification checks, not physical validation.
 
 ## Performance comparison
 
@@ -171,18 +259,51 @@ slowdown from this single small case.
 
 ## References / evidence
 
-1. Rossman, L. A., Woo, H., Tryby, M., Shang, F., Janke, R., and Haxton, T.
-   (2020). *EPANET 2.2 User Manual*, §§3.3 and 13.1. EPA/600/R-20/133.
-   [Manual PDF](https://19january2021snapshot.epa.gov/sites/static/files/2020-05/documents/epanet_userss_manual_2.2.0.pdf).
-2. U.S. Environmental Protection Agency. *EPANET 2.2 Analysis Algorithms*,
-   Darcy–Weisbach friction factor and Dunlop transitional interpolation.
-   [Algorithm documentation](https://usepa.github.io/EPANET2.2/12_analysis_algorithms.html);
-   [EPANET 2.2 implementation](https://github.com/USEPA/EPANET2.2/blob/master/SRC_engines/src/solver/hydcoeffs.c).
-3. Bentley Systems. *HAMMER CONNECT Edition Help*, “Quasi-Steady Friction”
-   and “Selecting the Transient Friction Method”.
-   [Quasi-steady friction](https://docs.bentley.com/LiveContent/web/Bentley%20HAMMER%20SS6-v1/en/GUID-47F20F66-BB49-4D69-95F4-EE4BFE33FFB1.html);
-   [model selection](https://docs.bentley.com/LiveContent/web/Bentley%20HAMMER%20SS6-v1/en/GUID-ED359106-8917-491F-A42C-38CB1AD0C117.html).
-4. Riaño-Briceño, G., Sela, L., and Hodges, B. R. (2022). “PTSNet: A Parallel
+1. Riaño-Briceño, G., Sela, L., and Hodges, B. R. (2022). “PTSNet: A Parallel
    Transient Simulator for Water Transport Networks based on vectorization and
    distributed computing.” *Environmental Modelling & Software*, 158, 105554.
    [doi:10.1016/j.envsoft.2022.105554](https://doi.org/10.1016/j.envsoft.2022.105554).
+2. Riaño-Briceño, G., Sela, L., and Hodges, B. R. (2022). “Distributed and
+   vectorized method of characteristics for fast transient simulations in
+   water distribution systems.” *Computer-Aided Civil and Infrastructure
+   Engineering*, 37, 163–184.
+   [doi:10.1111/mice.12709](https://doi.org/10.1111/mice.12709).
+3. Rossman, L. A., Woo, H., Tryby, M., Shang, F., Janke, R., and Haxton, T.
+   (2020). *EPANET 2.2 User Manual*. EPA/600/R-20/133, §§3.3 and 13.1.
+   [Manual PDF](https://19january2021snapshot.epa.gov/sites/static/files/2020-05/documents/epanet_userss_manual_2.2.0.pdf).
+4. Bentley Systems. *HAMMER CONNECT Edition Help*: “Quasi-Steady Friction,”
+   “Selecting the Transient Friction Method,” and “Unsteady or Transient
+   Friction.”
+   [Quasi-steady friction](https://docs.bentley.com/LiveContent/web/Bentley%20HAMMER%20SS6-v1/en/GUID-47F20F66-BB49-4D69-95F4-EE4BFE33FFB1.html);
+   [model selection](https://docs.bentley.com/LiveContent/web/Bentley%20HAMMER%20SS6-v1/en/GUID-ED359106-8917-491F-A42C-38CB1AD0C117.html);
+   [unsteady friction](https://docs.bentley.com/LiveContent/web/Bentley%20HAMMER%20SS6-v1/en/GUID-B1F7871E-736C-48C6-93AE-81560FB462EE.html).
+5. Abdeldayem, O. M., Ferràs, D., van der Zwan, S., and Kennedy, M. (2021).
+   “Analysis of Unsteady Friction Models Used in Engineering Software for
+   Water Hammer Analysis: Implementation Case in WANDA.” *Water*, 13(4), 495.
+   [doi:10.3390/w13040495](https://doi.org/10.3390/w13040495).
+6. Jensen, R. K., Larsen, J. K., Lassen, K. L., Mandø, M., and Andreasen, A.
+   (2018). “Implementation and Validation of a Free Open Source 1D Water
+   Hammer Code.” *Fluids*, 3(3), 64.
+   [doi:10.3390/fluids3030064](https://doi.org/10.3390/fluids3030064).
+7. Brunone, B., Karney, B. W., Mecarelli, M., and Ferrante, M. (2000).
+   “Velocity Profiles and Unsteady Pipe Friction in Transient Flow.” *Journal
+   of Water Resources Planning and Management*, 126(4), 236–244.
+   [doi:10.1061/(ASCE)0733-9496(2000)126:4(236)](https://doi.org/10.1061/(ASCE)0733-9496(2000)126:4(236)).
+8. Vardy, A. E., and Brown, J. M. B. (1995). “Transient, Turbulent, Smooth Pipe
+   Friction.” *Journal of Hydraulic Research*, 33(4), 435–456.
+   [doi:10.1080/00221689509498654](https://doi.org/10.1080/00221689509498654).
+9. Bergant, A., Simpson, A. R., and Vítkovský, J. P. (2001). “Developments in
+   Unsteady Pipe Flow Friction Modelling.” *Journal of Hydraulic Research*,
+   39(3), 249–257.
+   [doi:10.1080/00221680109499828](https://doi.org/10.1080/00221680109499828).
+10. Vítkovský, J. P., Bergant, A., Simpson, A. R., and Lambert, M. F. (2006).
+    “Systematic Evaluation of One-Dimensional Unsteady Friction Models in
+    Simple Pipelines.” *Journal of Hydraulic Engineering*, 132(7), 696–708.
+    [doi:10.1061/(ASCE)0733-9429(2006)132:7(696)](https://doi.org/10.1061/(ASCE)0733-9429(2006)132:7(696)).
+11. Zielke, W. (1968). “Frequency-Dependent Friction in Transient Pipe Flow.”
+    *Journal of Basic Engineering*, 90(1), 109–115.
+    [doi:10.1115/1.3605049](https://doi.org/10.1115/1.3605049).
+
+PTSNet's comparisons and regression tests provide software implementation
+evidence only; they do not independently validate the model against
+experimental measurements.

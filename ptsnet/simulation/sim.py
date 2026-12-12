@@ -25,7 +25,7 @@ from ptsnet.simulation.interior import (
 )
 from ptsnet.profiler.profiler import Profiler
 
-FRICTION_MODELS = ('steady', 'quasi-steady')
+FRICTION_MODELS = ('steady', 'quasi-steady', 'unsteady')
 
 
 class PTSNETSettings:
@@ -99,7 +99,7 @@ class PTSNETSettings:
     def __setattr__(self, name, value):
         if name == 'friction_model' and value not in FRICTION_MODELS:
             raise ValueError(
-                "friction_model must be 'steady' or 'quasi-steady', "
+                "friction_model must be 'steady', 'quasi-steady', or 'unsteady', "
                 f"not {value!r}"
             )
         try:

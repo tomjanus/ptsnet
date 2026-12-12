@@ -181,11 +181,175 @@ def test_steady_friction_remains_default_and_invalid_model_is_rejected():
 
     assert PTSNETSettings().friction_model == "steady"
     assert PTSNETSettings(friction_model="quasi-steady").friction_model == "quasi-steady"
+    assert PTSNETSettings(friction_model="unsteady").friction_model == "unsteady"
     with pytest.raises(ValueError, match="friction_model"):
         PTSNETSettings(friction_model="unsupported")
     settings = PTSNETSettings()
     with pytest.raises(ValueError, match="friction_model"):
         settings.friction_model = "unsupported"
+
+
+def test_iab_gradient_uses_local_acceleration_stencils_and_vardy_coefficient():
+    from ptsnet.simulation.friction import (
+        iab_friction_gradient,
+        vardy_shear_decay_coefficient,
+    )
+
+    velocity = np.array([1.0, 3.0, 5.0, -2.0, -4.0])
+    previous_velocity = np.array([1.0, 2.0, 3.0, -1.0, -4.0])
+    diameter = np.full(5, 0.1)
+    wave_speed = np.full(5, 1000.0)
+    dx = np.full(5, 2.0)
+    point_indices = np.arange(5)
+    pipe_indices = np.array([0, 0, 0, 1, 1])
+    dt = 0.5
+
+    coefficient = vardy_shear_decay_coefficient(1000.0)
+    assert coefficient == pytest.approx(0.00476)
+    turbulent_reynolds = 100000.0
+    expected_turbulent = 7.41 / turbulent_reynolds ** np.log10(
+        14.3 / turbulent_reynolds**0.05
+    )
+    assert vardy_shear_decay_coefficient(turbulent_reynolds) == pytest.approx(
+        expected_turbulent
+    )
+
+    # Point 1 uses the centered stencil within pipe 0. Point 3 is at the
+    # beginning of pipe 1 and must not differentiate across the pipe boundary.
+    gradients = iab_friction_gradient(
+        velocity,
+        previous_velocity,
+        diameter,
+        wave_speed,
+        dx,
+        dt,
+        point_indices,
+        pipe_indices,
+        first_step=False,
+    )
+    coefficient_at_point_1 = vardy_shear_decay_coefficient(
+        abs(velocity[1]) * diameter[1] / 1.004e-6
+    )
+    expected_point_1 = np.sqrt(coefficient_at_point_1) / (4.0 * 9.807) * (
+        (3.0 - 2.0) / dt - 1000.0 * abs((5.0 - 1.0) / (2.0 * dx[1]))
+    )
+    np.testing.assert_allclose(gradients[1], expected_point_1, rtol=1e-13)
+
+    coefficient_at_point_3 = vardy_shear_decay_coefficient(
+        abs(velocity[3]) * diameter[3] / 1.004e-6
+    )
+    expected_point_3 = np.sqrt(coefficient_at_point_3) / (4.0 * 9.807) * (
+        (-2.0 + 1.0) / dt - 1000.0 * -1.0 * abs((-4.0 - -2.0) / dx[3])
+    )
+    np.testing.assert_allclose(gradients[3], expected_point_3, rtol=1e-13)
+
+    initial_gradients = iab_friction_gradient(
+        velocity,
+        previous_velocity,
+        diameter,
+        wave_speed,
+        dx,
+        dt,
+        point_indices,
+        pipe_indices,
+        first_step=True,
+    )
+    assert np.all(np.isfinite(initial_gradients))
+    # Initial conditions suppress temporal acceleration but retain the spatial
+    # component of the local IAB formula.
+    assert initial_gradients[1] != pytest.approx(gradients[1])
+    zero_flow_gradient = iab_friction_gradient(
+        np.zeros(5),
+        np.zeros(5),
+        diameter,
+        wave_speed,
+        dx,
+        dt,
+        point_indices,
+        pipe_indices,
+    )
+    np.testing.assert_array_equal(zero_flow_gradient, np.zeros(5))
+
+
+def test_unsteady_characteristics_integrate_head_gradient_with_sign_and_dt():
+    from ptsnet.parallel.worker import (
+        run_interior_step_unsteady as compiled_step,
+    )
+    from ptsnet.simulation._sfuncs import (
+        run_interior_step_unsteady as python_step,
+    )
+
+    initial_flow = np.array([0.0, 0.01, -0.005, 0.0])
+    initial_head = np.array([100.0, 99.0, 98.0, 97.0])
+    wave_resistance = np.full(4, 100.0)
+    steady_resistance = np.zeros(4)
+    friction_gradient = np.array([0.01, 0.02, -0.01, 0.03])
+    wave_speed = 1000.0
+    dt = 0.01
+    friction_head = wave_speed * dt * friction_gradient
+    has_characteristic = np.ones(4, dtype=np.int64)
+
+    def run(kernel, timestep):
+        increment = wave_speed * timestep * friction_gradient
+        next_flow = np.zeros(4)
+        next_head = np.zeros(4)
+        cp = np.zeros(4)
+        bp = np.zeros(4)
+        cm = np.zeros(4)
+        bm = np.zeros(4)
+        kernel(
+            initial_flow.copy(),
+            initial_head.copy(),
+            next_flow,
+            next_head,
+            wave_resistance.copy(),
+            steady_resistance.copy(),
+            cp,
+            bp,
+            cm,
+            bm,
+            has_characteristic,
+            has_characteristic,
+            increment,
+        )
+        return next_flow, next_head, cp, bp, cm, bm
+
+    compiled_results = run(compiled_step, dt)
+    python_results = run(python_step, dt)
+    for compiled, python in zip(compiled_results, python_results):
+        np.testing.assert_allclose(compiled, python, rtol=1e-13, atol=1e-13)
+
+    next_flow, next_head, cp, bp, cm, bm = compiled_results
+    assert cp[1] == pytest.approx(
+        initial_head[0]
+        + wave_resistance[1] * initial_flow[0]
+        - friction_head[0]
+    )
+    assert cm[1] == pytest.approx(
+        initial_head[2]
+        - wave_resistance[1] * initial_flow[2]
+        + friction_head[2]
+    )
+    assert cm[0] == pytest.approx(
+        initial_head[1]
+        - wave_resistance[0] * initial_flow[1]
+        + friction_head[1]
+    )
+    assert cp[-1] == pytest.approx(
+        initial_head[-2]
+        + wave_resistance[-2] * initial_flow[-2]
+        - friction_head[-2]
+    )
+    assert next_head[1] == pytest.approx(
+        (cp[1] * bm[1] + cm[1] * bp[1]) / (bp[1] + bm[1])
+    )
+    assert next_flow[1] == pytest.approx(
+        (cp[1] - cm[1]) / (bp[1] + bm[1])
+    )
+
+    doubled_results = run(compiled_step, 2.0 * dt)
+    assert doubled_results[2][1] - cp[1] == pytest.approx(-friction_head[0])
+    assert doubled_results[4][1] - cm[1] == pytest.approx(friction_head[2])
 
 
 def test_compiled_and_python_quasi_steady_kernels_agree_with_dynamic_resistance():
@@ -279,3 +443,52 @@ def test_quasi_steady_simulation_preserves_initial_then_updates_resistance(
     assert np.any(simulation.worker.point_properties.R != initial_resistance)
     simulation.run()
     assert np.all(np.isfinite(simulation.worker.mem_pool_points.flowrate))
+
+
+def test_unsteady_simulation_updates_dead_end_compatibility_with_local_state(
+    tmp_path,
+    monkeypatch,
+):
+    from pathlib import Path
+
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="unsteady-dead-end-test",
+        inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+        settings={
+            "time_step": 0.01,
+            "duration": 0.06,
+            "default_wave_speed": 1000,
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+            "friction_model": "unsteady",
+        },
+    )
+    simulation.define_valve_operation(
+        "VALVE-179",
+        initial_setting=1.0,
+        final_setting=0.0,
+        start_time=0.01,
+        end_time=0.04,
+    )
+    simulation.initialize()
+    assert np.any(simulation.ss["node"].degree == 1)
+    initial_resistance = simulation.worker.point_properties.R.copy()
+
+    simulation.run_step()
+    np.testing.assert_array_equal(
+        simulation.worker.point_properties.R,
+        initial_resistance,
+    )
+    simulation.run_step()
+    assert np.any(simulation.worker.point_properties.R != initial_resistance)
+    simulation.run()
+
+    assert np.all(np.isfinite(simulation.worker.mem_pool_points.flowrate))
+    assert np.all(np.isfinite(simulation.worker.mem_pool_points.head))
+    assert np.all(np.isfinite(simulation.worker.point_properties.Cp))
+    assert np.all(np.isfinite(simulation.worker.point_properties.Cm))

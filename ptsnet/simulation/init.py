@@ -393,7 +393,7 @@ def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'ste
         if link.link_type == 'Pipe':
             pipe_labels.append(link.name)
             ss[ltype].length[k] = link.length
-            if friction_model == 'quasi-steady' and darcy_weisbach:
+            if friction_model in ('quasi-steady', 'unsteady') and darcy_weisbach:
                 # WNTR stores pipe roughness as SI metres for D-W models.
                 ss[ltype].roughness[k] = link.roughness
         elif link.link_type == 'Pump':
@@ -443,7 +443,7 @@ def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'ste
         (2*G*ss['pipe'].diameter[idx] * ss['pipe'].head_loss[idx]) \
             / (ss['pipe'].length[idx] * ss['pipe'].velocity[idx]**2)
 
-    if friction_model == 'quasi-steady':
+    if friction_model in ('quasi-steady', 'unsteady'):
         for pipe in range(len(ss['pipe'].diameter)):
             diameter = ss['pipe'].diameter[pipe]
             velocity = abs(ss['pipe'].velocity[pipe])

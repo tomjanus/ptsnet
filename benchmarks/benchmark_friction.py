@@ -64,7 +64,7 @@ def main() -> None:
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument(
         "--friction-model",
-        choices=("steady", "quasi-steady"),
+        choices=("steady", "quasi-steady", "unsteady"),
         default=None,
         help="omit for the pre-selector steady-friction baseline",
     )

@@ -234,6 +234,36 @@ The laminar coefficient discrepancy above is retained transparently rather
 than treated as experimentally resolved. Neither formula tests nor agreement
 between software implementations establish experimental accuracy.
 
+## Optional TSNet Plus comparison
+
+PTSNet includes an optional integration regression that runs the same
+reservoir–pipe–valve closure in PTSNet and TSNet Plus for `steady`,
+`quasi-steady`, and `unsteady` friction. It compares head and flow histories at
+an interior pipeline station and at the reservoir, valve-side junctions, and
+outlet. The shared INP uses SI-converted Darcy roughness of 0.0001 m, a
+1000 m/s wave speed, a 0.01 s time step, the common
+`1.004e-6 m²/s` kinematic-viscosity default, and a linear six-sample valve
+closure. The reported agreement is code-to-code regression verification only;
+it is not experimental validation.
+
+The test allows a one-time-step phase alignment because PTSNet refreshes valve
+coefficients before applying a scheduled setting, while TSNet Plus applies its
+valve operation rule at the current update index. Value tolerances are stated
+in the test in metres and cubic metres per second. TSNet Plus remains a
+test-only dependency and is not added to PTSNet's runtime requirements. If its
+source checkout is unavailable, pytest reports this test as skipped.
+
+From the PTSNet repository root, run the comparison with the TSNet Plus source
+checkout available on `PYTHONPATH`:
+
+```sh
+PYTHONPATH="${TSNETPLUS_SOURCE_DIR}:${PYTHONPATH}" \
+  python -m pytest -q tests/integration/test_tsnetplus_agreement.py
+```
+
+`TSNETPLUS_SOURCE_DIR` should point to the TSNet Plus repository root containing
+the `tsnetplus` package.
+
 Run the local formula and solver regressions with:
 
 ```sh

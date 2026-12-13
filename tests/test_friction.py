@@ -171,6 +171,18 @@ def test_zero_flow_pipe_keeps_fixed_factor_and_uses_input_darcy_roughness(tmp_pa
     )
 
 
+def test_steady_initial_conditions_omit_friction_only_pipe_state(tmp_path):
+    from ptsnet.simulation.init import get_initial_conditions
+
+    input_file = tmp_path / "steady-friction-schema.inp"
+    input_file.write_text(ZERO_FLOW_DARCY_NETWORK, encoding="utf-8")
+    with pytest.warns(UserWarning, match="Changing the headloss formula"):
+        initial_conditions = get_initial_conditions(str(input_file))
+
+    assert not hasattr(initial_conditions["pipe"], "roughness")
+    assert not hasattr(initial_conditions["pipe"], "relative_roughness")
+
+
 def test_zero_flow_without_darcy_roughness_uses_smooth_fallback(tmp_path):
     from ptsnet.simulation.constants import DEFAULT_FFACTOR
     from ptsnet.simulation.init import get_initial_conditions
@@ -203,6 +215,32 @@ def test_steady_friction_remains_default_and_invalid_model_is_rejected():
     settings = PTSNETSettings()
     with pytest.raises(ValueError, match="friction_model"):
         settings.friction_model = "unsupported"
+
+
+def test_steady_worker_omits_friction_only_point_state(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="steady-friction-schema-test",
+        inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+        settings={
+            "time_step": 0.01,
+            "duration": 0.02,
+            "default_wave_speed": 1000,
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+        },
+    )
+    simulation.initialize()
+
+    assert simulation.settings.friction_model == "steady"
+    assert not hasattr(simulation.worker.point_properties, "diameter")
+    assert not hasattr(simulation.worker.point_properties, "relative_roughness")
 
 
 def test_iab_gradient_uses_local_acceleration_stencils_and_vardy_coefficient():
@@ -480,6 +518,8 @@ def test_quasi_steady_simulation_preserves_initial_then_updates_resistance(
         end_time=0.04,
     )
     simulation.initialize()
+    assert hasattr(simulation.ss["pipe"], "roughness")
+    assert hasattr(simulation.worker.point_properties, "relative_roughness")
     initial_resistance = simulation.worker.point_properties.R.copy()
 
     simulation.run_step()
@@ -524,6 +564,8 @@ def test_unsteady_simulation_updates_dead_end_compatibility_with_local_state(
         end_time=0.04,
     )
     simulation.initialize()
+    assert hasattr(simulation.ss["pipe"], "roughness")
+    assert hasattr(simulation.worker.point_properties, "relative_roughness")
     assert np.any(simulation.ss["node"].degree == 1)
     initial_resistance = simulation.worker.point_properties.R.copy()
 

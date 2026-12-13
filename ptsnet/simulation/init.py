@@ -7,7 +7,7 @@ from ptsnet.arrays import Table
 from ptsnet.epanet.toolkit import ENepanet
 from ptsnet.epanet.util import EN, FlowUnits, HydParam, to_si
 from ptsnet.simulation.constants import G, TOL, FLOOR_FFACTOR, CEIL_FFACTOR, DEFAULT_FFACTOR
-from ptsnet.simulation.constants import NODE_PROPERTIES, PIPE_PROPERTIES, PUMP_PROPERTIES, VALVE_PROPERTIES, OPEN_PROTECTION_PROPERTIES, CLOSED_PROTECTION_PROPERTIES
+from ptsnet.simulation.constants import NODE_PROPERTIES, PIPE_PROPERTIES, FRICTION_PIPE_PROPERTIES, PUMP_PROPERTIES, VALVE_PROPERTIES, OPEN_PROTECTION_PROPERTIES, CLOSED_PROTECTION_PROPERTIES
 from ptsnet.simulation.friction import KINEMATIC_VISCOSITY, calibrate_relative_roughness
 from ptsnet.simulation.validation import check_compatibility
 from ptsnet.arrays.selectors import SelectorSet
@@ -294,7 +294,13 @@ def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'ste
     # Data structures for node and link initial conditions
     nodes = Table(NODE_PROPERTIES, wn.num_nodes)
     node_labels = []
-    pipes = Table(PIPE_PROPERTIES, wn.num_pipes)
+    friction_enabled = friction_model in ('quasi-steady', 'unsteady')
+    pipe_properties = (
+        {**PIPE_PROPERTIES, **FRICTION_PIPE_PROPERTIES}
+        if friction_enabled
+        else PIPE_PROPERTIES
+    )
+    pipes = Table(pipe_properties, wn.num_pipes)
     pipe_labels = []
     valves = Table(VALVE_PROPERTIES, wn.num_valves)
     valve_labels = []
@@ -393,7 +399,7 @@ def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'ste
         if link.link_type == 'Pipe':
             pipe_labels.append(link.name)
             ss[ltype].length[k] = link.length
-            if friction_model in ('quasi-steady', 'unsteady') and darcy_weisbach:
+            if friction_enabled and darcy_weisbach:
                 # WNTR stores pipe roughness as SI metres for D-W models.
                 ss[ltype].roughness[k] = link.roughness
         elif link.link_type == 'Pump':
@@ -443,7 +449,7 @@ def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'ste
         (2*G*ss['pipe'].diameter[idx] * ss['pipe'].head_loss[idx]) \
             / (ss['pipe'].length[idx] * ss['pipe'].velocity[idx]**2)
 
-    if friction_model in ('quasi-steady', 'unsteady'):
+    if friction_enabled:
         for pipe in range(len(ss['pipe'].diameter)):
             diameter = ss['pipe'].diameter[pipe]
             velocity = abs(ss['pipe'].velocity[pipe])

@@ -3,7 +3,7 @@ import numpy as np
 from collections import defaultdict as ddict
 from ptsnet.arrays import Table2D, Table, ObjArray
 from ptsnet.parallel.partitioning import even, get_partition
-from ptsnet.simulation.constants import MEM_POOL_POINTS, PIPE_START_RESULTS, PIPE_END_RESULTS, NODE_RESULTS, CLOSED_PROTECTION_RESULTS, POINT_PROPERTIES, G
+from ptsnet.simulation.constants import MEM_POOL_POINTS, PIPE_START_RESULTS, PIPE_END_RESULTS, NODE_RESULTS, CLOSED_PROTECTION_RESULTS, POINT_PROPERTIES, FRICTION_POINT_PROPERTIES, G
 from ptsnet.utils.data import is_array
 from ptsnet.arrays.selectors import SelectorSet
 from ptsnet.simulation.funcs import (
@@ -34,6 +34,7 @@ class Worker:
         self.time_step = kwargs['time_step']
         self.time_steps = kwargs['time_steps']
         self.friction_model = kwargs.get('friction_model', 'steady')
+        self.friction_enabled = self.friction_model in ('quasi-steady', 'unsteady')
         self.mem_pool_points = None
         self.point_properties = None
         self.num_nodes = 0 # number of nodes in worker
@@ -131,7 +132,12 @@ class Worker:
 
     def _allocate_memory(self):
         self.mem_pool_points = Table2D(MEM_POOL_POINTS, self.num_points, 2)
-        self.point_properties = Table(POINT_PROPERTIES, self.num_points)
+        point_properties = (
+            {**POINT_PROPERTIES, **FRICTION_POINT_PROPERTIES}
+            if self.friction_enabled
+            else POINT_PROPERTIES
+        )
+        self.point_properties = Table(point_properties, self.num_points)
         if self.num_nodes > 0:
             self.results['node'] = Table2D(NODE_RESULTS, self.num_nodes, self.time_steps,
                 labels = self.ss['node'].labels[self.where.nodes['all_to_points',]])
@@ -332,7 +338,7 @@ class Worker:
         self.point_properties.B[start:end] = self.ss['pipe'].wave_speed[pipe] / (G * self.ss['pipe'].area[pipe])
         self.point_properties.R[start:end] = self.ss['pipe'].ffactor[pipe] * self.ss['pipe'].dx[pipe] / \
             (2 * G * self.ss['pipe'].diameter[pipe] * self.ss['pipe'].area[pipe] ** 2)
-        if self.friction_model in ('quasi-steady', 'unsteady'):
+        if self.friction_enabled:
             self.point_properties.diameter[start:end] = self.ss['pipe'].diameter[pipe]
             self.point_properties.area[start:end] = self.ss['pipe'].area[pipe]
             self.point_properties.dx[start:end] = self.ss['pipe'].dx[pipe]
@@ -417,7 +423,7 @@ class Worker:
 
         # The first MOC update starts from steady conditions. Keep the
         # original steady factor for that update, then use local flow state.
-        if self.friction_model in ('quasi-steady', 'unsteady') and t > 1:
+        if self.friction_enabled and t > 1:
             self.point_properties.R[:] = quasi_steady_resistance(
                 Q0,
                 self.point_properties.diameter,

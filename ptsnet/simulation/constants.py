@@ -56,11 +56,14 @@ PIPE_PROPERTIES = {
     'head_loss' : float, #
     'direction' : int, #
     'ffactor' : float, #
-    'roughness' : float, #
-    'relative_roughness' : float, #
     'dx' : float, #
     'type' : int, #
     'is_inline' : bool, #
+}
+
+FRICTION_PIPE_PROPERTIES = {
+    'roughness' : float,
+    'relative_roughness' : float,
 }
 
 PUMP_PROPERTIES = {
@@ -132,16 +135,19 @@ SURGE_PROTECTION_TYPES = {
 POINT_PROPERTIES = {
     'B' : float,
     'R' : float,
-    'diameter' : float,
-    'area' : float,
-    'dx' : float,
-    'relative_roughness' : float,
     'Bm' : float,
     'Bp' : float,
     'Cm' : float,
     'Cp' : float,
     'has_plus' : int,
     'has_minus' : int,
+}
+
+FRICTION_POINT_PROPERTIES = {
+    'diameter' : float,
+    'area' : float,
+    'dx' : float,
+    'relative_roughness' : float,
 }
 
 MEM_POOL_POINTS = {

@@ -1,20 +1,32 @@
 import os
 import pdb
-import numpy as np
+from time import time
 
+import numpy as np
 from wntr.epanet.io import InpFile
+
 from ptsnet.arrays import Table
+from ptsnet.arrays.selectors import SelectorSet
 from ptsnet.epanet.toolkit import ENepanet
 from ptsnet.epanet.util import EN, FlowUnits, HydParam, to_si
-from ptsnet.simulation.constants import G, TOL, FLOOR_FFACTOR, CEIL_FFACTOR, DEFAULT_FFACTOR
-from ptsnet.simulation.constants import NODE_PROPERTIES, PIPE_PROPERTIES, FRICTION_PIPE_PROPERTIES, PUMP_PROPERTIES, VALVE_PROPERTIES, OPEN_PROTECTION_PROPERTIES, CLOSED_PROTECTION_PROPERTIES
+from ptsnet.simulation.constants import (
+    CEIL_FFACTOR,
+    CLOSED_PROTECTION_PROPERTIES,
+    DEFAULT_FFACTOR,
+    FLOOR_FFACTOR,
+    FRICTION_PIPE_PROPERTIES,
+    NODE_PROPERTIES,
+    OPEN_PROTECTION_PROPERTIES,
+    PIPE_PROPERTIES,
+    PUMP_PROPERTIES,
+    TOL,
+    VALVE_PROPERTIES,
+    G,
+)
 from ptsnet.simulation.friction import KINEMATIC_VISCOSITY, calibrate_relative_roughness
 from ptsnet.simulation.validation import check_compatibility
-from ptsnet.arrays.selectors import SelectorSet
 from ptsnet.utils.data import imerge
 from ptsnet.utils.wntr_compat import get_network_graph
-
-from time import time
 
 
 class Initializer:

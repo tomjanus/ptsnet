@@ -1,27 +1,38 @@
+from collections import defaultdict as ddict
+
 import numpy as np
 
-from collections import defaultdict as ddict
-from ptsnet.arrays import Table2D, Table, ObjArray
-from ptsnet.parallel.partitioning import even, get_partition
-from ptsnet.simulation.constants import MEM_POOL_POINTS, PIPE_START_RESULTS, PIPE_END_RESULTS, NODE_RESULTS, CLOSED_PROTECTION_RESULTS, POINT_PROPERTIES, FRICTION_POINT_PROPERTIES, G
-from ptsnet.utils.data import is_array
+from ptsnet.arrays import ObjArray, Table, Table2D
 from ptsnet.arrays.selectors import SelectorSet
-from ptsnet.simulation.funcs import (
-    run_general_junction,
-    run_interior_step,
-    run_interior_step_quasi_steady,
-    run_interior_step_unsteady,
-    run_pump_step,
-    run_valve_step,
-    run_open_protections,
-    run_closed_protections,
-)
+from ptsnet.parallel.partitioning import even, get_partition
 from ptsnet.profiler.profiler import Profiler
-from ptsnet.simulation.interior import select_owned_pipe_points
+from ptsnet.simulation.constants import (
+    CLOSED_PROTECTION_RESULTS,
+    FRICTION_POINT_PROPERTIES,
+    MEM_POOL_POINTS,
+    NODE_RESULTS,
+    PIPE_END_RESULTS,
+    PIPE_START_RESULTS,
+    POINT_PROPERTIES,
+    G,
+)
 from ptsnet.simulation.friction import (
     iab_friction_gradient,
     quasi_steady_resistance,
 )
+from ptsnet.simulation.funcs import (
+    run_closed_protections,
+    run_general_junction,
+    run_interior_step,
+    run_interior_step_quasi_steady,
+    run_interior_step_unsteady,
+    run_open_protections,
+    run_pump_step,
+    run_valve_step,
+)
+from ptsnet.simulation.interior import select_owned_pipe_points
+from ptsnet.utils.data import is_array
+
 
 class Worker:
     def __init__(self, **kwargs):

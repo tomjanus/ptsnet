@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 
-
 ZERO_FLOW_DARCY_NETWORK = """\
 [TITLE]
 Zero-flow Darcy roughness test
@@ -68,7 +67,10 @@ def test_darcy_factor_uses_input_relative_roughness_in_turbulent_regime():
 
 
 def test_zero_reynolds_has_zero_drag_and_reversed_flows_have_equal_resistance():
-    from ptsnet.simulation.friction import darcy_friction_factor, quasi_steady_resistance
+    from ptsnet.simulation.friction import (
+        darcy_friction_factor,
+        quasi_steady_resistance,
+    )
 
     assert darcy_friction_factor(0.0, 0.001) == 0.0
     resistance = quasi_steady_resistance(
@@ -95,9 +97,7 @@ def test_quasi_steady_resistance_matches_moc_equation():
         relative_roughness=np.array([0.001]),
     )
     expected_factor = 0.02234241216395183
-    expected_resistance = expected_factor * 10.0 / (
-        2.0 * 9.807 * diameter * area**2
-    )
+    expected_resistance = expected_factor * 10.0 / (2.0 * 9.807 * diameter * area**2)
 
     assert resistance[0] == pytest.approx(expected_resistance, rel=2e-13)
 
@@ -143,12 +143,15 @@ def test_laminar_and_zero_flow_use_input_roughness_or_smooth_pipe_assumption():
         diameter=0.5,
         input_roughness=0.0001,
     ) == pytest.approx(0.0002)
-    assert calibrate_relative_roughness(
-        initial_friction_factor=0.035,
-        reynolds=0.0,
-        diameter=0.5,
-        input_roughness=None,
-    ) == 0.0
+    assert (
+        calibrate_relative_roughness(
+            initial_friction_factor=0.035,
+            reynolds=0.0,
+            diameter=0.5,
+            input_roughness=None,
+        )
+        == 0.0
+    )
 
 
 def test_zero_flow_pipe_keeps_fixed_factor_and_uses_input_darcy_roughness(tmp_path):
@@ -189,8 +192,9 @@ def test_zero_flow_without_darcy_roughness_uses_smooth_fallback(tmp_path):
 
     input_file = tmp_path / "zero-flow-smooth.inp"
     input_file.write_text(
-        ZERO_FLOW_DARCY_NETWORK.replace("100 4 0.1 0 OPEN", "100 4 140 0 OPEN")
-        .replace("Headloss D-W", "Headloss H-W"),
+        ZERO_FLOW_DARCY_NETWORK.replace("100 4 0.1 0 OPEN", "100 4 140 0 OPEN").replace(
+            "Headloss D-W", "Headloss H-W"
+        ),
         encoding="utf-8",
     )
     initial_conditions = get_initial_conditions(
@@ -208,7 +212,9 @@ def test_steady_friction_remains_default_and_invalid_model_is_rejected():
     from ptsnet.simulation.sim import PTSNETSettings
 
     assert PTSNETSettings().friction_model == "steady"
-    assert PTSNETSettings(friction_model="quasi-steady").friction_model == "quasi-steady"
+    assert (
+        PTSNETSettings(friction_model="quasi-steady").friction_model == "quasi-steady"
+    )
     assert PTSNETSettings(friction_model="unsteady").friction_model == "unsteady"
     with pytest.raises(ValueError, match="friction_model"):
         PTSNETSettings(friction_model="unsupported")
@@ -284,16 +290,20 @@ def test_iab_gradient_uses_local_acceleration_stencils_and_vardy_coefficient():
     coefficient_at_point_1 = vardy_shear_decay_coefficient(
         abs(velocity[1]) * diameter[1] / 1.004e-6
     )
-    expected_point_1 = np.sqrt(coefficient_at_point_1) / (4.0 * 9.807) * (
-        (3.0 - 2.0) / dt - 1000.0 * abs((5.0 - 1.0) / (2.0 * dx[1]))
+    expected_point_1 = (
+        np.sqrt(coefficient_at_point_1)
+        / (4.0 * 9.807)
+        * ((3.0 - 2.0) / dt - 1000.0 * abs((5.0 - 1.0) / (2.0 * dx[1])))
     )
     np.testing.assert_allclose(gradients[1], expected_point_1, rtol=1e-13)
 
     coefficient_at_point_3 = vardy_shear_decay_coefficient(
         abs(velocity[3]) * diameter[3] / 1.004e-6
     )
-    expected_point_3 = np.sqrt(coefficient_at_point_3) / (4.0 * 9.807) * (
-        (-2.0 + 1.0) / dt - 1000.0 * -1.0 * abs((-4.0 - -2.0) / dx[3])
+    expected_point_3 = (
+        np.sqrt(coefficient_at_point_3)
+        / (4.0 * 9.807)
+        * ((-2.0 + 1.0) / dt - 1000.0 * -1.0 * abs((-4.0 - -2.0) / dx[3]))
     )
     np.testing.assert_allclose(gradients[3], expected_point_3, rtol=1e-13)
 
@@ -375,31 +385,21 @@ def test_unsteady_characteristics_integrate_head_gradient_with_sign_and_dt():
 
     next_flow, next_head, cp, bp, cm, bm = compiled_results
     assert cp[1] == pytest.approx(
-        initial_head[0]
-        + wave_resistance[1] * initial_flow[0]
-        - friction_head[0]
+        initial_head[0] + wave_resistance[1] * initial_flow[0] - friction_head[0]
     )
     assert cm[1] == pytest.approx(
-        initial_head[2]
-        - wave_resistance[1] * initial_flow[2]
-        + friction_head[2]
+        initial_head[2] - wave_resistance[1] * initial_flow[2] + friction_head[2]
     )
     assert cm[0] == pytest.approx(
-        initial_head[1]
-        - wave_resistance[0] * initial_flow[1]
-        + friction_head[1]
+        initial_head[1] - wave_resistance[0] * initial_flow[1] + friction_head[1]
     )
     assert cp[-1] == pytest.approx(
-        initial_head[-2]
-        + wave_resistance[-2] * initial_flow[-2]
-        - friction_head[-2]
+        initial_head[-2] + wave_resistance[-2] * initial_flow[-2] - friction_head[-2]
     )
     assert next_head[1] == pytest.approx(
         (cp[1] * bm[1] + cm[1] * bp[1]) / (bp[1] + bm[1])
     )
-    assert next_flow[1] == pytest.approx(
-        (cp[1] - cm[1]) / (bp[1] + bm[1])
-    )
+    assert next_flow[1] == pytest.approx((cp[1] - cm[1]) / (bp[1] + bm[1]))
 
     doubled_results = run(compiled_step, 2.0 * dt)
     assert doubled_results[2][1] - cp[1] == pytest.approx(-friction_head[0])
@@ -444,41 +444,25 @@ def test_quasi_steady_kernels_use_donor_resistance_in_characteristics():
     for results in (compiled_results, python_results):
         next_flow, next_head, cp, bp, cm, bm = results
         expected_cp = initial_head[:-2] + wave_resistance[1:-1] * flow[:-2]
-        expected_bp = (
-            wave_resistance[1:-1] + resistance[:-2] * np.abs(flow[:-2])
-        )
+        expected_bp = wave_resistance[1:-1] + resistance[:-2] * np.abs(flow[:-2])
         expected_cm = initial_head[2:] - wave_resistance[1:-1] * flow[2:]
-        expected_bm = (
-            wave_resistance[1:-1] + resistance[2:] * np.abs(flow[2:])
-        )
-        expected_head = (
-            expected_cp * expected_bm + expected_cm * expected_bp
-        ) / (expected_bp + expected_bm)
-        expected_flow = (expected_cp - expected_cm) / (
+        expected_bm = wave_resistance[1:-1] + resistance[2:] * np.abs(flow[2:])
+        expected_head = (expected_cp * expected_bm + expected_cm * expected_bp) / (
             expected_bp + expected_bm
         )
+        expected_flow = (expected_cp - expected_cm) / (expected_bp + expected_bm)
 
-        np.testing.assert_allclose(
-            cp[1:-1], expected_cp, rtol=1e-13, atol=1e-13
-        )
-        np.testing.assert_allclose(
-            bp[1:-1], expected_bp, rtol=1e-13, atol=1e-13
-        )
-        np.testing.assert_allclose(
-            cm[1:-1], expected_cm, rtol=1e-13, atol=1e-13
-        )
-        np.testing.assert_allclose(
-            bm[1:-1], expected_bm, rtol=1e-13, atol=1e-13
-        )
+        np.testing.assert_allclose(cp[1:-1], expected_cp, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(bp[1:-1], expected_bp, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(cm[1:-1], expected_cm, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(bm[1:-1], expected_bm, rtol=1e-13, atol=1e-13)
         np.testing.assert_allclose(
             next_head[1:-1], expected_head, rtol=1e-13, atol=1e-13
         )
         np.testing.assert_allclose(
             next_flow[1:-1], expected_flow, rtol=1e-13, atol=1e-13
         )
-        assert bm[0] == pytest.approx(
-            wave_resistance[0] + resistance[1] * abs(flow[1])
-        )
+        assert bm[0] == pytest.approx(wave_resistance[0] + resistance[1] * abs(flow[1]))
         assert bp[-1] == pytest.approx(
             wave_resistance[-2] + resistance[-2] * abs(flow[-2])
         )

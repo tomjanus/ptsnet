@@ -17,9 +17,7 @@ def _darcy_friction_factor_scalar(reynolds: float, relative_roughness: float) ->
     if reynolds <= 2000.0:
         return 64.0 / reynolds
     if reynolds >= 4000.0:
-        return 0.25 / np.log10(
-            relative_roughness / 3.7 + 5.74 / reynolds**0.9
-        ) ** 2
+        return 0.25 / np.log10(relative_roughness / 3.7 + 5.74 / reynolds**0.9) ** 2
 
     ab = 3.28895476345399058690e-03
     ac = -5.14214965799093883760e-03
@@ -41,10 +39,9 @@ def _calibrate_transition_roughness(
     initial_friction_factor: float,
     reynolds: float,
 ) -> float:
-    if (
-        initial_friction_factor < _darcy_friction_factor_scalar(reynolds, 0.0)
-        or initial_friction_factor > _darcy_friction_factor_scalar(reynolds, 1.0)
-    ):
+    if initial_friction_factor < _darcy_friction_factor_scalar(
+        reynolds, 0.0
+    ) or initial_friction_factor > _darcy_friction_factor_scalar(reynolds, 1.0):
         return -1.0
     lower = 0.0
     upper = 1.0
@@ -84,9 +81,9 @@ def darcy_friction_factor(
     turbulent = reynolds_array >= 4000.0
     turbulent_reynolds = reynolds_array[turbulent]
     turbulent_roughness = roughness_array[turbulent]
-    factors[turbulent] = 0.25 / np.log10(
-        turbulent_roughness / 3.7 + 5.74 / turbulent_reynolds**0.9
-    ) ** 2
+    factors[turbulent] = (
+        0.25 / np.log10(turbulent_roughness / 3.7 + 5.74 / turbulent_reynolds**0.9) ** 2
+    )
 
     transitional = (reynolds_array > 2000.0) & (reynolds_array < 4000.0)
     if np.any(transitional):
@@ -146,8 +143,7 @@ def calibrate_relative_roughness(
 
     if reynolds >= 4000.0:
         relative_roughness = 3.7 * (
-            10.0 ** (-0.5 / np.sqrt(initial_friction_factor))
-            - 5.74 / reynolds**0.9
+            10.0 ** (-0.5 / np.sqrt(initial_friction_factor)) - 5.74 / reynolds**0.9
         )
         if 0.0 <= relative_roughness <= 1.0:
             return float(relative_roughness)
@@ -186,9 +182,7 @@ def quasi_steady_resistance(
             relative_roughness[point],
         )
         resistance[point] = (
-            factor
-            * dx[point]
-            / (2.0 * G * diameter[point] * area[point] ** 2)
+            factor * dx[point] / (2.0 * G * diameter[point] * area[point] ** 2)
         )
     return resistance
 
@@ -250,17 +244,17 @@ def _iab_friction_gradient_kernel(
             and point_indices[point] + 1 == point_indices[point + 1]
         )
         if has_left and has_right:
-            spatial_gradient[point] = (
-                velocity[point + 1] - velocity[point - 1]
-            ) / (2.0 * dx[point])
+            spatial_gradient[point] = (velocity[point + 1] - velocity[point - 1]) / (
+                2.0 * dx[point]
+            )
         elif has_right:
-            spatial_gradient[point] = (
-                velocity[point + 1] - velocity[point]
-            ) / dx[point]
+            spatial_gradient[point] = (velocity[point + 1] - velocity[point]) / dx[
+                point
+            ]
         elif has_left:
-            spatial_gradient[point] = (
-                velocity[point] - velocity[point - 1]
-            ) / dx[point]
+            spatial_gradient[point] = (velocity[point] - velocity[point - 1]) / dx[
+                point
+            ]
 
     gradients = np.empty_like(velocity)
     for point in range(velocity.size):
@@ -271,9 +265,7 @@ def _iab_friction_gradient_kernel(
                 velocity[point] - previous_velocity[point]
             ) / time_step
 
-        reynolds = (
-            abs(velocity[point]) * diameter[point] / KINEMATIC_VISCOSITY
-        )
+        reynolds = abs(velocity[point]) * diameter[point] / KINEMATIC_VISCOSITY
         coefficient = _vardy_shear_decay_coefficient_scalar(reynolds)
         k = np.sqrt(coefficient) / 2.0
         gradients[point] = (k / (2.0 * G)) * (

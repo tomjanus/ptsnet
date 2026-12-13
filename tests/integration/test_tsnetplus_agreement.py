@@ -13,7 +13,6 @@ import pytest
 from ptsnet.simulation.friction import KINEMATIC_VISCOSITY as PTSNET_VISCOSITY
 from ptsnet.simulation.sim import PTSNETSimulation
 
-
 FRICTION_MODELS = ("steady", "quasi-steady", "unsteady")
 TIME_STEP_S = 0.01
 DURATION_S = 0.16
@@ -84,9 +83,7 @@ def _run_ptsnet_case(inp_file: Path, workspace: str, friction_model: str):
     # Give both solvers the same six-point linear closure schedule. Explicit
     # samples avoid PTSNet's convenience helper rounding this short interval
     # to fewer than one setting per time step.
-    simulation.define_valve_settings(
-        "V1", VALVE_SETTING_TIMES_S, VALVE_SETTINGS
-    )
+    simulation.define_valve_settings("V1", VALVE_SETTING_TIMES_S, VALVE_SETTINGS)
     # MID is an interior pipeline station represented by the end of P1 in both
     # solvers. PTSNet's pipe-point output API records this station directly.
     simulation.add_pipe_output(
@@ -172,12 +169,8 @@ def test_friction_histories_agree_with_tsnetplus(
 
     inp_file = _write_comparison_network(tmp_path / "reservoir-pipe-valve.inp")
     monkeypatch.chdir(tmp_path)
-    ptsnet = _run_ptsnet_case(
-        inp_file, f"ptsnet-{friction_model}", friction_model
-    )
-    tsnet, tsnet_roughness = _run_tsnetplus_case(
-        tsnetplus, inp_file, friction_model
-    )
+    ptsnet = _run_ptsnet_case(inp_file, f"ptsnet-{friction_model}", friction_model)
+    tsnet, tsnet_roughness = _run_tsnetplus_case(tsnetplus, inp_file, friction_model)
 
     assert ptsnet.settings.time_step == pytest.approx(TIME_STEP_S)
     assert tsnet.time_step == pytest.approx(TIME_STEP_S)

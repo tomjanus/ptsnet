@@ -368,24 +368,14 @@ def test_unsteady_characteristics_integrate_head_gradient_with_sign_and_dt():
     assert doubled_results[4][1] - cm[1] == pytest.approx(friction_head[2])
 
 
-def test_compiled_and_python_quasi_steady_kernels_agree_with_dynamic_resistance():
+def test_quasi_steady_kernels_use_donor_resistance_in_characteristics():
     from ptsnet.parallel.worker import run_interior_step_quasi_steady as compiled_step
     from ptsnet.simulation._sfuncs import run_interior_step_quasi_steady as python_step
-    from ptsnet.simulation.friction import quasi_steady_resistance
 
-    flow = np.array([0.0, 0.01, -0.005, 0.0])
-    diameter = np.full(4, 0.1)
-    area = np.full(4, np.pi * 0.1**2 / 4.0)
-    resistance = quasi_steady_resistance(
-        flow,
-        diameter,
-        area,
-        np.full(4, 10.0),
-        np.full(4, 0.001),
-    )
+    flow = np.array([0.012, 0.01, -0.005, -0.02])
     initial_head = np.array([100.0, 99.0, 98.0, 97.0])
-    initial_flow = flow.copy()
     wave_resistance = np.full(4, 100.0)
+    resistance = np.array([2.0, 11.0, 37.0, 83.0])
     has_characteristic = np.ones(4, dtype=np.int64)
 
     def run(kernel):
@@ -396,7 +386,7 @@ def test_compiled_and_python_quasi_steady_kernels_agree_with_dynamic_resistance(
         cm = np.zeros(4)
         bm = np.zeros(4)
         kernel(
-            initial_flow.copy(),
+            flow.copy(),
             initial_head.copy(),
             next_flow,
             next_head,
@@ -413,6 +403,48 @@ def test_compiled_and_python_quasi_steady_kernels_agree_with_dynamic_resistance(
 
     compiled_results = run(compiled_step)
     python_results = run(python_step)
+    for results in (compiled_results, python_results):
+        next_flow, next_head, cp, bp, cm, bm = results
+        expected_cp = initial_head[:-2] + wave_resistance[1:-1] * flow[:-2]
+        expected_bp = (
+            wave_resistance[1:-1] + resistance[:-2] * np.abs(flow[:-2])
+        )
+        expected_cm = initial_head[2:] - wave_resistance[1:-1] * flow[2:]
+        expected_bm = (
+            wave_resistance[1:-1] + resistance[2:] * np.abs(flow[2:])
+        )
+        expected_head = (
+            expected_cp * expected_bm + expected_cm * expected_bp
+        ) / (expected_bp + expected_bm)
+        expected_flow = (expected_cp - expected_cm) / (
+            expected_bp + expected_bm
+        )
+
+        np.testing.assert_allclose(
+            cp[1:-1], expected_cp, rtol=1e-13, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            bp[1:-1], expected_bp, rtol=1e-13, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            cm[1:-1], expected_cm, rtol=1e-13, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            bm[1:-1], expected_bm, rtol=1e-13, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            next_head[1:-1], expected_head, rtol=1e-13, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            next_flow[1:-1], expected_flow, rtol=1e-13, atol=1e-13
+        )
+        assert bm[0] == pytest.approx(
+            wave_resistance[0] + resistance[1] * abs(flow[1])
+        )
+        assert bp[-1] == pytest.approx(
+            wave_resistance[-2] + resistance[-2] * abs(flow[-2])
+        )
+
     for compiled, python in zip(compiled_results, python_results):
         np.testing.assert_allclose(compiled, python, rtol=1e-13, atol=1e-13)
 

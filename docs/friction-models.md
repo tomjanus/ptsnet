@@ -40,14 +40,15 @@ repetition. The script accepts
 `--friction-model steady`, `--friction-model quasi-steady`, or
 `--friction-model unsteady` for measurements of the active models.
 
-The post-change measurements below use the same case and Python/package
-versions as the recorded baseline. Three measured runs were taken per mode:
+The following measurements were taken on the current compiled/vectorized
+friction kernels using the case and Python/package versions above. Three
+measured runs were taken per mode:
 
 | Model | Warm-up runtime | Measured runtimes (3 runs) | Median |
 | --- | ---: | --- | ---: |
-| `steady` | 0.3102 s | 0.0406 s, 0.0392 s, 0.0415 s | 0.0406 s |
-| `quasi-steady` | 0.3378 s | 0.0458 s, 0.0444 s, 0.0450 s | 0.0450 s |
-| `unsteady` | 0.6241 s | 0.2937 s, 0.3103 s, 0.3170 s | 0.3103 s |
+| `steady` | 0.3460 s | 0.0482 s, 0.0473 s, 0.0486 s | 0.0482 s |
+| `quasi-steady` | 0.7298 s | 0.0495 s, 0.0487 s, 0.0526 s | 0.0495 s |
+| `unsteady` | 0.7645 s | 0.0616 s, 0.0559 s, 0.0563 s | 0.0563 s |
 
 Reproduce the current measurements with:
 
@@ -58,12 +59,10 @@ python benchmarks/benchmark_friction.py --friction-model unsteady --repeats 3
 ```
 
 The current host was Linux 7.0.0-44-generic (x86_64), with an 11th Gen Intel
-Core i9-11950H CPU. The original baseline record did not include host hardware,
-so hardware equality with that earlier run cannot be confirmed. These timings
-are local observations from this short case, not general performance estimates;
-machine load and runtime environment can affect them. No speedup or general
-performance claim is inferred from this comparison. Warm-up includes Numba
-compilation and is reported separately.
+Core i9-11950H CPU. These timings are local observations from this short case,
+not general performance estimates; machine load and runtime environment can
+affect them. No speedup or general performance claim is inferred from this
+comparison. Warm-up includes Numba compilation and is reported separately.
 
 ## Serial and MPI consistency check
 

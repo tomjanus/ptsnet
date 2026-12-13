@@ -285,15 +285,13 @@ an interior pipeline station and at the reservoir, valve-side junctions, and
 outlet. The shared INP uses SI-converted Darcy roughness of 0.0001 m, a
 1000 m/s wave speed, a 0.01 s time step, the common
 `1.004e-6 m²/s` kinematic-viscosity default, and a linear six-sample valve
-closure. The latest available run against public TSNet Plus master
-(`610ddf977e23bbf6a480dbfb04ac2934ede5bbe5`) passes the steady and
-quasi-steady cases but fails unsteady: the phase-aligned interior head differs
-by 3.509 m (112.215 m in PTSNet and 108.706 m in TSNet Plus), exceeding the
-test's configured tolerance. The corrected TSNet Plus implementation needed
-to establish the intended unsteady comparison is not available in that
-checkout, so agreement across all three modes has not been established. Any
-agreement is code-to-code regression evidence only, not experimental
-validation.
+closure.
+
+The recorded comparison against the corrected TSNet Plus integration checkout
+at commit `5feeaca` passed for all three friction modes in the `affinity`
+environment. To reproduce it, make that checkout available on `PYTHONPATH` and
+run the command below in the same environment. Any agreement is code-to-code
+regression evidence only, not experimental validation.
 
 The test allows a one-time-step phase alignment because PTSNet refreshes valve
 coefficients before applying a scheduled setting, while TSNet Plus applies its

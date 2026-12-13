@@ -61,6 +61,11 @@ PIPE_PROPERTIES = {
     'is_inline' : bool, #
 }
 
+FRICTION_PIPE_PROPERTIES = {
+    'roughness' : float,
+    'relative_roughness' : float,
+}
+
 PUMP_PROPERTIES = {
     'start_node' : int, #
     'end_node' : int, #
@@ -136,6 +141,13 @@ POINT_PROPERTIES = {
     'Cp' : float,
     'has_plus' : int,
     'has_minus' : int,
+}
+
+FRICTION_POINT_PROPERTIES = {
+    'diameter' : float,
+    'area' : float,
+    'dx' : float,
+    'relative_roughness' : float,
 }
 
 MEM_POOL_POINTS = {

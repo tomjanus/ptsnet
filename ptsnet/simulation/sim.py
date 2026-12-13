@@ -25,6 +25,9 @@ from ptsnet.simulation.interior import (
 )
 from ptsnet.profiler.profiler import Profiler
 
+FRICTION_MODELS = ('steady', 'quasi-steady', 'unsteady')
+
+
 class PTSNETSettings:
     simplified_settings = (
         'time_step',
@@ -40,7 +43,8 @@ class PTSNETSettings:
         'default_wave_speed',
         'wave_speed_file_path',
         'delimiter',
-        'wave_speed_method')
+        'wave_speed_method',
+        'friction_model')
 
     def __init__(self,
         time_step : float = 0.01,
@@ -57,6 +61,7 @@ class PTSNETSettings:
         wave_speed_file_path = None,
         delimiter = ',',
         wave_speed_method = 'optimal',
+        friction_model = 'steady',
         _super = None):
 
         self._super = _super
@@ -72,6 +77,7 @@ class PTSNETSettings:
         self.wave_speed_file_path = wave_speed_file_path
         self.delimiter = delimiter
         self.wave_speed_method = wave_speed_method
+        self.friction_model = friction_model
         # -----------------------------------------------------
         self.time_steps = int(round(duration/time_step))
         self.defined_wave_speeds = False
@@ -91,6 +97,11 @@ class PTSNETSettings:
         return rep
 
     def __setattr__(self, name, value):
+        if name == 'friction_model' and value not in FRICTION_MODELS:
+            raise ValueError(
+                "friction_model must be 'steady', 'quasi-steady', or 'unsteady', "
+                f"not {value!r}"
+            )
         try:
             if self.__getattribute__(name) != value:
                 if name != 'settingsOK':
@@ -316,6 +327,7 @@ class PTSNETSimulation:
             period = self.settings.period,
             skip_compatibility_check = self.settings.skip_compatibility_check,
             warnings_on = self.settings.warnings_on,
+            friction_model = self.settings.friction_model,
             _super = self)
         self.settings.defined_wave_speeds = self.initializer.set_wave_speeds(
             self.settings.default_wave_speed,
@@ -553,6 +565,7 @@ class PTSNETSimulation:
             time_steps = self.settings.time_steps,
             inpfile = self.inpfile,
             profiler_on = self.settings.profiler_on,
+            friction_model = self.settings.friction_model,
             interior_point_variables = self.interior_point_variables)
 
         self.results = self.worker.results
@@ -865,6 +878,7 @@ class PTSNETSimulation:
                 period = self.settings.period,
                 skip_compatibility_check = True,
                 warnings_on = self.settings.warnings_on,
+                friction_model = self.settings.friction_model,
                 _super = self)
 
             self.results = {}

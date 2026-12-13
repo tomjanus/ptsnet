@@ -1,0 +1,568 @@
+import numpy as np
+import pytest
+
+ZERO_FLOW_DARCY_NETWORK = """\
+[TITLE]
+Zero-flow Darcy roughness test
+[JUNCTIONS]
+ J1 0 0
+[RESERVOIRS]
+ R1 100
+[PIPES]
+ P1 R1 J1 100 4 0.1 0 OPEN
+[TIMES]
+ Duration 0
+ Hydraulic Timestep 1:00
+ Quality Timestep 0:05
+ Pattern Timestep 1:00
+ Pattern Start 0:00
+ Report Timestep 1:00
+ Report Start 0:00
+[OPTIONS]
+ Units GPM
+ Headloss D-W
+ Viscosity 1.004
+[END]
+"""
+
+
+def test_darcy_factor_matches_epanet_reference_across_regimes():
+    from ptsnet.simulation.friction import (
+        _darcy_friction_factor_scalar,
+        darcy_friction_factor,
+    )
+
+    reynolds = np.array([1000.0, 2000.0, 2500.0, 3000.0, 3999.0, 4000.0, 100000.0])
+    expected = np.array(
+        [
+            0.064,
+            0.032,
+            0.02930320428307273,
+            0.033616497713860855,
+            0.04169849228833686,
+            0.04169543550800142,
+            0.02234241216395183,
+        ]
+    )
+
+    np.testing.assert_allclose(
+        darcy_friction_factor(reynolds, relative_roughness=0.001),
+        expected,
+        rtol=2e-13,
+        atol=0.0,
+    )
+    compiled_factors = np.array(
+        [_darcy_friction_factor_scalar(re, 0.001) for re in reynolds]
+    )
+    np.testing.assert_allclose(compiled_factors, expected, rtol=2e-13, atol=0.0)
+
+
+def test_darcy_factor_uses_input_relative_roughness_in_turbulent_regime():
+    from ptsnet.simulation.friction import darcy_friction_factor
+
+    assert darcy_friction_factor(100000.0, 0.0002) == pytest.approx(
+        0.018994752724681867,
+        rel=2e-13,
+    )
+
+
+def test_zero_reynolds_has_zero_drag_and_reversed_flows_have_equal_resistance():
+    from ptsnet.simulation.friction import (
+        darcy_friction_factor,
+        quasi_steady_resistance,
+    )
+
+    assert darcy_friction_factor(0.0, 0.001) == 0.0
+    resistance = quasi_steady_resistance(
+        flowrate=np.array([0.01, -0.01, 0.0]),
+        diameter=np.full(3, 0.1),
+        area=np.full(3, np.pi * 0.1**2 / 4.0),
+        dx=np.full(3, 10.0),
+        relative_roughness=np.full(3, 0.001),
+    )
+    assert resistance[0] == pytest.approx(resistance[1])
+    assert resistance[2] == 0.0
+
+
+def test_quasi_steady_resistance_matches_moc_equation():
+    from ptsnet.simulation.friction import quasi_steady_resistance
+
+    diameter = 0.1004
+    area = np.pi * diameter**2 / 4.0
+    resistance = quasi_steady_resistance(
+        flowrate=np.array([area]),
+        diameter=np.array([diameter]),
+        area=np.array([area]),
+        dx=np.array([10.0]),
+        relative_roughness=np.array([0.001]),
+    )
+    expected_factor = 0.02234241216395183
+    expected_resistance = expected_factor * 10.0 / (2.0 * 9.807 * diameter * area**2)
+
+    assert resistance[0] == pytest.approx(expected_resistance, rel=2e-13)
+
+
+def test_initial_relative_roughness_calibrates_to_existing_factor():
+    from ptsnet.simulation.friction import calibrate_relative_roughness
+
+    relative_roughness = calibrate_relative_roughness(
+        initial_friction_factor=0.018994752724681867,
+        reynolds=100000.0,
+        diameter=0.5,
+        input_roughness=0.0001,
+    )
+
+    assert relative_roughness == pytest.approx(0.0002, rel=1e-10)
+
+
+def test_transitional_calibration_matches_epanet_oracle_and_fallbacks():
+    from ptsnet.simulation.friction import calibrate_relative_roughness
+
+    assert calibrate_relative_roughness(
+        initial_friction_factor=0.033616497713860855,
+        reynolds=3000.0,
+        diameter=0.5,
+        input_roughness=None,
+    ) == pytest.approx(0.001, rel=1e-10)
+
+    input_roughness = 0.0001
+    assert calibrate_relative_roughness(
+        initial_friction_factor=0.01,
+        reynolds=100000.0,
+        diameter=0.5,
+        input_roughness=input_roughness,
+    ) == pytest.approx(input_roughness / 0.5)
+
+
+def test_laminar_and_zero_flow_use_input_roughness_or_smooth_pipe_assumption():
+    from ptsnet.simulation.friction import calibrate_relative_roughness
+
+    assert calibrate_relative_roughness(
+        initial_friction_factor=0.032,
+        reynolds=2000.0,
+        diameter=0.5,
+        input_roughness=0.0001,
+    ) == pytest.approx(0.0002)
+    assert (
+        calibrate_relative_roughness(
+            initial_friction_factor=0.035,
+            reynolds=0.0,
+            diameter=0.5,
+            input_roughness=None,
+        )
+        == 0.0
+    )
+
+
+def test_zero_flow_pipe_keeps_fixed_factor_and_uses_input_darcy_roughness(tmp_path):
+    from ptsnet.simulation.constants import DEFAULT_FFACTOR
+    from ptsnet.simulation.init import get_initial_conditions
+
+    input_file = tmp_path / "zero-flow-darcy.inp"
+    input_file.write_text(ZERO_FLOW_DARCY_NETWORK, encoding="utf-8")
+    with pytest.warns(UserWarning, match="Changing the headloss formula"):
+        initial_conditions = get_initial_conditions(
+            str(input_file),
+            friction_model="quasi-steady",
+        )
+
+    pipe = initial_conditions["pipe"]
+    assert pipe.ffactor[0] == DEFAULT_FFACTOR == 0.035
+    assert pipe.roughness[0] == pytest.approx(0.00003048)
+    assert pipe.relative_roughness[0] == pytest.approx(
+        pipe.roughness[0] / pipe.diameter[0]
+    )
+
+
+def test_steady_initial_conditions_omit_friction_only_pipe_state(tmp_path):
+    from ptsnet.simulation.init import get_initial_conditions
+
+    input_file = tmp_path / "steady-friction-schema.inp"
+    input_file.write_text(ZERO_FLOW_DARCY_NETWORK, encoding="utf-8")
+    with pytest.warns(UserWarning, match="Changing the headloss formula"):
+        initial_conditions = get_initial_conditions(str(input_file))
+
+    assert not hasattr(initial_conditions["pipe"], "roughness")
+    assert not hasattr(initial_conditions["pipe"], "relative_roughness")
+
+
+def test_zero_flow_without_darcy_roughness_uses_smooth_fallback(tmp_path):
+    from ptsnet.simulation.constants import DEFAULT_FFACTOR
+    from ptsnet.simulation.init import get_initial_conditions
+
+    input_file = tmp_path / "zero-flow-smooth.inp"
+    input_file.write_text(
+        ZERO_FLOW_DARCY_NETWORK.replace("100 4 0.1 0 OPEN", "100 4 140 0 OPEN").replace(
+            "Headloss D-W", "Headloss H-W"
+        ),
+        encoding="utf-8",
+    )
+    initial_conditions = get_initial_conditions(
+        str(input_file),
+        friction_model="quasi-steady",
+    )
+
+    pipe = initial_conditions["pipe"]
+    assert pipe.ffactor[0] == DEFAULT_FFACTOR == 0.035
+    assert pipe.roughness[0] == 0.0
+    assert pipe.relative_roughness[0] == 0.0
+
+
+def test_steady_friction_remains_default_and_invalid_model_is_rejected():
+    from ptsnet.simulation.sim import PTSNETSettings
+
+    assert PTSNETSettings().friction_model == "steady"
+    assert (
+        PTSNETSettings(friction_model="quasi-steady").friction_model == "quasi-steady"
+    )
+    assert PTSNETSettings(friction_model="unsteady").friction_model == "unsteady"
+    with pytest.raises(ValueError, match="friction_model"):
+        PTSNETSettings(friction_model="unsupported")
+    settings = PTSNETSettings()
+    with pytest.raises(ValueError, match="friction_model"):
+        settings.friction_model = "unsupported"
+
+
+def test_steady_worker_omits_friction_only_point_state(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="steady-friction-schema-test",
+        inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+        settings={
+            "time_step": 0.01,
+            "duration": 0.02,
+            "default_wave_speed": 1000,
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+        },
+    )
+    simulation.initialize()
+
+    assert simulation.settings.friction_model == "steady"
+    assert not hasattr(simulation.worker.point_properties, "diameter")
+    assert not hasattr(simulation.worker.point_properties, "relative_roughness")
+
+
+def test_iab_gradient_uses_local_acceleration_stencils_and_vardy_coefficient():
+    from ptsnet.simulation.friction import (
+        iab_friction_gradient,
+        vardy_shear_decay_coefficient,
+    )
+
+    velocity = np.array([1.0, 3.0, 5.0, -2.0, -4.0])
+    previous_velocity = np.array([1.0, 2.0, 3.0, -1.0, -4.0])
+    diameter = np.full(5, 0.1)
+    wave_speed = np.full(5, 1000.0)
+    dx = np.full(5, 2.0)
+    point_indices = np.arange(5)
+    pipe_indices = np.array([0, 0, 0, 1, 1])
+    dt = 0.5
+
+    coefficient = vardy_shear_decay_coefficient(1000.0)
+    assert coefficient == pytest.approx(0.00476)
+    turbulent_reynolds = 100000.0
+    expected_turbulent = 7.41 / turbulent_reynolds ** np.log10(
+        14.3 / turbulent_reynolds**0.05
+    )
+    assert vardy_shear_decay_coefficient(turbulent_reynolds) == pytest.approx(
+        expected_turbulent
+    )
+
+    # Point 1 uses the centered stencil within pipe 0. Point 3 is at the
+    # beginning of pipe 1 and must not differentiate across the pipe boundary.
+    gradients = iab_friction_gradient(
+        velocity,
+        previous_velocity,
+        diameter,
+        wave_speed,
+        dx,
+        dt,
+        point_indices,
+        pipe_indices,
+        first_step=False,
+    )
+    coefficient_at_point_1 = vardy_shear_decay_coefficient(
+        abs(velocity[1]) * diameter[1] / 1.004e-6
+    )
+    expected_point_1 = (
+        np.sqrt(coefficient_at_point_1)
+        / (4.0 * 9.807)
+        * ((3.0 - 2.0) / dt - 1000.0 * abs((5.0 - 1.0) / (2.0 * dx[1])))
+    )
+    np.testing.assert_allclose(gradients[1], expected_point_1, rtol=1e-13)
+
+    coefficient_at_point_3 = vardy_shear_decay_coefficient(
+        abs(velocity[3]) * diameter[3] / 1.004e-6
+    )
+    expected_point_3 = (
+        np.sqrt(coefficient_at_point_3)
+        / (4.0 * 9.807)
+        * ((-2.0 + 1.0) / dt - 1000.0 * -1.0 * abs((-4.0 - -2.0) / dx[3]))
+    )
+    np.testing.assert_allclose(gradients[3], expected_point_3, rtol=1e-13)
+
+    initial_gradients = iab_friction_gradient(
+        velocity,
+        previous_velocity,
+        diameter,
+        wave_speed,
+        dx,
+        dt,
+        point_indices,
+        pipe_indices,
+        first_step=True,
+    )
+    assert np.all(np.isfinite(initial_gradients))
+    # Initial conditions suppress temporal acceleration but retain the spatial
+    # component of the local IAB formula.
+    assert initial_gradients[1] != pytest.approx(gradients[1])
+    zero_flow_gradient = iab_friction_gradient(
+        np.zeros(5),
+        np.zeros(5),
+        diameter,
+        wave_speed,
+        dx,
+        dt,
+        point_indices,
+        pipe_indices,
+    )
+    np.testing.assert_array_equal(zero_flow_gradient, np.zeros(5))
+
+
+def test_unsteady_characteristics_integrate_head_gradient_with_sign_and_dt():
+    from ptsnet.parallel.worker import (
+        run_interior_step_unsteady as compiled_step,
+    )
+    from ptsnet.simulation._sfuncs import (
+        run_interior_step_unsteady as python_step,
+    )
+
+    initial_flow = np.array([0.0, 0.01, -0.005, 0.0])
+    initial_head = np.array([100.0, 99.0, 98.0, 97.0])
+    wave_resistance = np.full(4, 100.0)
+    steady_resistance = np.zeros(4)
+    friction_gradient = np.array([0.01, 0.02, -0.01, 0.03])
+    wave_speed = 1000.0
+    dt = 0.01
+    friction_head = wave_speed * dt * friction_gradient
+    has_characteristic = np.ones(4, dtype=np.int64)
+
+    def run(kernel, timestep):
+        increment = wave_speed * timestep * friction_gradient
+        next_flow = np.zeros(4)
+        next_head = np.zeros(4)
+        cp = np.zeros(4)
+        bp = np.zeros(4)
+        cm = np.zeros(4)
+        bm = np.zeros(4)
+        kernel(
+            initial_flow.copy(),
+            initial_head.copy(),
+            next_flow,
+            next_head,
+            wave_resistance.copy(),
+            steady_resistance.copy(),
+            cp,
+            bp,
+            cm,
+            bm,
+            has_characteristic,
+            has_characteristic,
+            increment,
+        )
+        return next_flow, next_head, cp, bp, cm, bm
+
+    compiled_results = run(compiled_step, dt)
+    python_results = run(python_step, dt)
+    for compiled, python in zip(compiled_results, python_results):
+        np.testing.assert_allclose(compiled, python, rtol=1e-13, atol=1e-13)
+
+    next_flow, next_head, cp, bp, cm, bm = compiled_results
+    assert cp[1] == pytest.approx(
+        initial_head[0] + wave_resistance[1] * initial_flow[0] - friction_head[0]
+    )
+    assert cm[1] == pytest.approx(
+        initial_head[2] - wave_resistance[1] * initial_flow[2] + friction_head[2]
+    )
+    assert cm[0] == pytest.approx(
+        initial_head[1] - wave_resistance[0] * initial_flow[1] + friction_head[1]
+    )
+    assert cp[-1] == pytest.approx(
+        initial_head[-2] + wave_resistance[-2] * initial_flow[-2] - friction_head[-2]
+    )
+    assert next_head[1] == pytest.approx(
+        (cp[1] * bm[1] + cm[1] * bp[1]) / (bp[1] + bm[1])
+    )
+    assert next_flow[1] == pytest.approx((cp[1] - cm[1]) / (bp[1] + bm[1]))
+
+    doubled_results = run(compiled_step, 2.0 * dt)
+    assert doubled_results[2][1] - cp[1] == pytest.approx(-friction_head[0])
+    assert doubled_results[4][1] - cm[1] == pytest.approx(friction_head[2])
+
+
+def test_quasi_steady_kernels_use_donor_resistance_in_characteristics():
+    from ptsnet.parallel.worker import run_interior_step_quasi_steady as compiled_step
+    from ptsnet.simulation._sfuncs import run_interior_step_quasi_steady as python_step
+
+    flow = np.array([0.012, 0.01, -0.005, -0.02])
+    initial_head = np.array([100.0, 99.0, 98.0, 97.0])
+    wave_resistance = np.full(4, 100.0)
+    resistance = np.array([2.0, 11.0, 37.0, 83.0])
+    has_characteristic = np.ones(4, dtype=np.int64)
+
+    def run(kernel):
+        next_flow = np.zeros(4)
+        next_head = np.zeros(4)
+        cp = np.zeros(4)
+        bp = np.zeros(4)
+        cm = np.zeros(4)
+        bm = np.zeros(4)
+        kernel(
+            flow.copy(),
+            initial_head.copy(),
+            next_flow,
+            next_head,
+            wave_resistance.copy(),
+            resistance.copy(),
+            cp,
+            bp,
+            cm,
+            bm,
+            has_characteristic,
+            has_characteristic,
+        )
+        return next_flow, next_head, cp, bp, cm, bm
+
+    compiled_results = run(compiled_step)
+    python_results = run(python_step)
+    for results in (compiled_results, python_results):
+        next_flow, next_head, cp, bp, cm, bm = results
+        expected_cp = initial_head[:-2] + wave_resistance[1:-1] * flow[:-2]
+        expected_bp = wave_resistance[1:-1] + resistance[:-2] * np.abs(flow[:-2])
+        expected_cm = initial_head[2:] - wave_resistance[1:-1] * flow[2:]
+        expected_bm = wave_resistance[1:-1] + resistance[2:] * np.abs(flow[2:])
+        expected_head = (expected_cp * expected_bm + expected_cm * expected_bp) / (
+            expected_bp + expected_bm
+        )
+        expected_flow = (expected_cp - expected_cm) / (expected_bp + expected_bm)
+
+        np.testing.assert_allclose(cp[1:-1], expected_cp, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(bp[1:-1], expected_bp, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(cm[1:-1], expected_cm, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(bm[1:-1], expected_bm, rtol=1e-13, atol=1e-13)
+        np.testing.assert_allclose(
+            next_head[1:-1], expected_head, rtol=1e-13, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            next_flow[1:-1], expected_flow, rtol=1e-13, atol=1e-13
+        )
+        assert bm[0] == pytest.approx(wave_resistance[0] + resistance[1] * abs(flow[1]))
+        assert bp[-1] == pytest.approx(
+            wave_resistance[-2] + resistance[-2] * abs(flow[-2])
+        )
+
+    for compiled, python in zip(compiled_results, python_results):
+        np.testing.assert_allclose(compiled, python, rtol=1e-13, atol=1e-13)
+
+
+def test_quasi_steady_simulation_preserves_initial_then_updates_resistance(
+    tmp_path,
+    monkeypatch,
+):
+    from pathlib import Path
+
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="quasi-steady-step-test",
+        inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+        settings={
+            "time_step": 0.01,
+            "duration": 0.06,
+            "default_wave_speed": 1000,
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+            "friction_model": "quasi-steady",
+        },
+    )
+    simulation.define_valve_operation(
+        "VALVE-179",
+        initial_setting=1.0,
+        final_setting=0.0,
+        start_time=0.01,
+        end_time=0.04,
+    )
+    simulation.initialize()
+    assert hasattr(simulation.ss["pipe"], "roughness")
+    assert hasattr(simulation.worker.point_properties, "relative_roughness")
+    initial_resistance = simulation.worker.point_properties.R.copy()
+
+    simulation.run_step()
+    np.testing.assert_array_equal(
+        simulation.worker.point_properties.R,
+        initial_resistance,
+    )
+    simulation.run_step()
+    assert np.any(simulation.worker.point_properties.R != initial_resistance)
+    simulation.run()
+    assert np.all(np.isfinite(simulation.worker.mem_pool_points.flowrate))
+
+
+def test_unsteady_simulation_updates_dead_end_compatibility_with_local_state(
+    tmp_path,
+    monkeypatch,
+):
+    from pathlib import Path
+
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="unsteady-dead-end-test",
+        inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+        settings={
+            "time_step": 0.01,
+            "duration": 0.06,
+            "default_wave_speed": 1000,
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+            "friction_model": "unsteady",
+        },
+    )
+    simulation.define_valve_operation(
+        "VALVE-179",
+        initial_setting=1.0,
+        final_setting=0.0,
+        start_time=0.01,
+        end_time=0.04,
+    )
+    simulation.initialize()
+    assert hasattr(simulation.ss["pipe"], "roughness")
+    assert hasattr(simulation.worker.point_properties, "relative_roughness")
+    assert np.any(simulation.ss["node"].degree == 1)
+    initial_resistance = simulation.worker.point_properties.R.copy()
+
+    simulation.run_step()
+    np.testing.assert_array_equal(
+        simulation.worker.point_properties.R,
+        initial_resistance,
+    )
+    simulation.run_step()
+    assert np.any(simulation.worker.point_properties.R != initial_resistance)
+    simulation.run()
+
+    assert np.all(np.isfinite(simulation.worker.mem_pool_points.flowrate))
+    assert np.all(np.isfinite(simulation.worker.mem_pool_points.head))
+    assert np.all(np.isfinite(simulation.worker.point_properties.Cp))
+    assert np.all(np.isfinite(simulation.worker.point_properties.Cm))

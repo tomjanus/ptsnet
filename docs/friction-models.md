@@ -287,15 +287,12 @@ outlet. The shared INP uses SI-converted Darcy roughness of 0.0001 m, a
 `1.004e-6 m²/s` kinematic-viscosity default, and a linear six-sample valve
 closure.
 
-The recorded comparison against the available public TSNet Plus checkout
-(`610ddf977e23bbf6a480dbfb04ac2934ede5bbe5`) passed for steady and
-quasi-steady friction but failed for unsteady friction: the phase-aligned
-interior head differed by 3.509 m. A corrected TSNet Plus checkout that
-establishes agreement in all three modes is not available in the recorded
-environment, so the required all-mode comparison remains unverified. To run the
-optional check, make a compatible checkout available on `PYTHONPATH` and run
-the command below. Any agreement is code-to-code regression evidence only, not
-experimental validation.
+The recorded comparison used the `affinity` Python environment and corrected
+TSNet Plus integration checkout at commit `5feeaca`. It passed for steady,
+quasi-steady, and unsteady friction (three integration cases passed). To
+reproduce it, make that checkout available on `PYTHONPATH` and run the command
+below. Any agreement is code-to-code regression evidence only, not experimental
+validation.
 
 The test allows a one-time-step phase alignment because PTSNet refreshes valve
 coefficients before applying a scheduled setting, while TSNet Plus applies its
@@ -304,8 +301,9 @@ in the test in metres and cubic metres per second. TSNet Plus remains a
 test-only dependency and is not added to PTSNet's runtime requirements. If its
 source checkout is unavailable, pytest reports this test as skipped.
 
-From the PTSNet repository root, run the comparison with the TSNet Plus source
-checkout available on `PYTHONPATH`:
+From the PTSNet repository root, run the comparison in the Python environment
+used for PTSNet, with `TSNETPLUS_SOURCE_DIR` set to the corrected checkout at
+commit `5feeaca`:
 
 ```sh
 PYTHONPATH="${TSNETPLUS_SOURCE_DIR}:${PYTHONPATH}" \

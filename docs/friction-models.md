@@ -287,11 +287,15 @@ outlet. The shared INP uses SI-converted Darcy roughness of 0.0001 m, a
 `1.004e-6 m²/s` kinematic-viscosity default, and a linear six-sample valve
 closure.
 
-The recorded comparison against the corrected TSNet Plus integration checkout
-at commit `5feeaca` passed for all three friction modes in the `affinity`
-environment. To reproduce it, make that checkout available on `PYTHONPATH` and
-run the command below in the same environment. Any agreement is code-to-code
-regression evidence only, not experimental validation.
+The recorded comparison against the available public TSNet Plus checkout
+(`610ddf977e23bbf6a480dbfb04ac2934ede5bbe5`) passed for steady and
+quasi-steady friction but failed for unsteady friction: the phase-aligned
+interior head differed by 3.509 m. A corrected TSNet Plus checkout that
+establishes agreement in all three modes is not available in the recorded
+environment, so the required all-mode comparison remains unverified. To run the
+optional check, make a compatible checkout available on `PYTHONPATH` and run
+the command below. Any agreement is code-to-code regression evidence only, not
+experimental validation.
 
 The test allows a one-time-step phase alignment because PTSNet refreshes valve
 coefficients before applying a scheduled setting, while TSNet Plus applies its
@@ -319,20 +323,6 @@ python -m pytest -q tests/test_friction.py
 
 The PTSNet test suite can be run with `python -m pytest -q`. These are
 code-verification checks, not physical validation.
-
-## Performance comparison
-
-After recording the pre-change baseline above, compare against the updated
-model with the same case and environment:
-
-```sh
-python benchmarks/benchmark_friction.py --friction-model steady --repeats 3
-python benchmarks/benchmark_friction.py --friction-model quasi-steady --repeats 3
-```
-
-The short TNET3 run is intended for reproducible local comparison. Report
-measurements with their environment and do not infer a general speedup or
-slowdown from this single small case.
 
 ## References / evidence
 

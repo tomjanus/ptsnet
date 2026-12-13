@@ -82,6 +82,26 @@ def test_zero_reynolds_has_zero_drag_and_reversed_flows_have_equal_resistance():
     assert resistance[2] == 0.0
 
 
+def test_quasi_steady_resistance_matches_moc_equation():
+    from ptsnet.simulation.friction import quasi_steady_resistance
+
+    diameter = 0.1004
+    area = np.pi * diameter**2 / 4.0
+    resistance = quasi_steady_resistance(
+        flowrate=np.array([area]),
+        diameter=np.array([diameter]),
+        area=np.array([area]),
+        dx=np.array([10.0]),
+        relative_roughness=np.array([0.001]),
+    )
+    expected_factor = 0.02234241216395183
+    expected_resistance = expected_factor * 10.0 / (
+        2.0 * 9.807 * diameter * area**2
+    )
+
+    assert resistance[0] == pytest.approx(expected_resistance, rel=2e-13)
+
+
 def test_initial_relative_roughness_calibrates_to_existing_factor():
     from ptsnet.simulation.friction import calibrate_relative_roughness
 
@@ -95,19 +115,15 @@ def test_initial_relative_roughness_calibrates_to_existing_factor():
     assert relative_roughness == pytest.approx(0.0002, rel=1e-10)
 
 
-def test_transitional_calibration_and_unidentifiable_fallbacks():
-    from ptsnet.simulation.friction import (
-        calibrate_relative_roughness,
-        darcy_friction_factor,
-    )
+def test_transitional_calibration_matches_epanet_oracle_and_fallbacks():
+    from ptsnet.simulation.friction import calibrate_relative_roughness
 
-    transitional_factor = darcy_friction_factor(3000.0, 0.0005)
     assert calibrate_relative_roughness(
-        initial_friction_factor=transitional_factor,
+        initial_friction_factor=0.033616497713860855,
         reynolds=3000.0,
         diameter=0.5,
         input_roughness=None,
-    ) == pytest.approx(0.0005, rel=1e-10)
+    ) == pytest.approx(0.001, rel=1e-10)
 
     input_roughness = 0.0001
     assert calibrate_relative_roughness(

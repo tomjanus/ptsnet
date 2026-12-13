@@ -213,13 +213,76 @@ def vardy_shear_decay_coefficient(
     if np.any(~np.isfinite(reynolds_array)) or np.any(reynolds_array < 0.0):
         raise ValueError("Reynolds number must be finite and non-negative")
     coefficients = np.empty(reynolds_array.shape, dtype=float)
-    for index in np.ndindex(reynolds_array.shape):
-        coefficients[index] = _vardy_shear_decay_coefficient_scalar(
-            reynolds_array[index]
-        )
+    laminar = reynolds_array <= 2000.0
+    coefficients[laminar] = 0.00476
+    turbulent = ~laminar
+    turbulent_reynolds = reynolds_array[turbulent]
+    coefficients[turbulent] = 7.41 / turbulent_reynolds ** np.log10(
+        14.3 / turbulent_reynolds**0.05
+    )
     if coefficients.ndim == 0:
         return float(coefficients)
     return coefficients
+
+
+@njit(cache=True)
+def _iab_friction_gradient_kernel(
+    velocity: np.ndarray,
+    previous_velocity: np.ndarray,
+    diameter: np.ndarray,
+    wave_speed: np.ndarray,
+    dx: np.ndarray,
+    time_step: float,
+    point_indices: np.ndarray,
+    pipe_indices: np.ndarray,
+    first_step: bool,
+) -> np.ndarray:
+    spatial_gradient = np.zeros_like(velocity)
+    for point in range(velocity.size):
+        has_left = (
+            point > 0
+            and pipe_indices[point - 1] == pipe_indices[point]
+            and point_indices[point - 1] + 1 == point_indices[point]
+        )
+        has_right = (
+            point + 1 < velocity.size
+            and pipe_indices[point + 1] == pipe_indices[point]
+            and point_indices[point] + 1 == point_indices[point + 1]
+        )
+        if has_left and has_right:
+            spatial_gradient[point] = (
+                velocity[point + 1] - velocity[point - 1]
+            ) / (2.0 * dx[point])
+        elif has_right:
+            spatial_gradient[point] = (
+                velocity[point + 1] - velocity[point]
+            ) / dx[point]
+        elif has_left:
+            spatial_gradient[point] = (
+                velocity[point] - velocity[point - 1]
+            ) / dx[point]
+
+    gradients = np.empty_like(velocity)
+    for point in range(velocity.size):
+        if first_step:
+            temporal_acceleration = 0.0
+        else:
+            temporal_acceleration = (
+                velocity[point] - previous_velocity[point]
+            ) / time_step
+
+        reynolds = (
+            abs(velocity[point]) * diameter[point] / KINEMATIC_VISCOSITY
+        )
+        coefficient = _vardy_shear_decay_coefficient_scalar(reynolds)
+        k = np.sqrt(coefficient) / 2.0
+        gradients[point] = (k / (2.0 * G)) * (
+            temporal_acceleration
+            - wave_speed[point]
+            * np.sign(velocity[point])
+            * abs(spatial_gradient[point])
+        )
+    return gradients
 
 
 def iab_friction_gradient(
@@ -270,44 +333,14 @@ def iab_friction_gradient(
     if np.any(np.diff(point_indices) <= 0):
         raise ValueError("point_indices must be strictly increasing")
 
-    spatial_gradient = np.zeros_like(velocity)
-    for point in range(velocity.size):
-        has_left = (
-            point > 0
-            and pipe_indices[point - 1] == pipe_indices[point]
-            and point_indices[point - 1] + 1 == point_indices[point]
-        )
-        has_right = (
-            point + 1 < velocity.size
-            and pipe_indices[point + 1] == pipe_indices[point]
-            and point_indices[point] + 1 == point_indices[point + 1]
-        )
-        if has_left and has_right:
-            spatial_gradient[point] = (
-                velocity[point + 1] - velocity[point - 1]
-            ) / (2.0 * dx[point])
-        elif has_right:
-            spatial_gradient[point] = (
-                velocity[point + 1] - velocity[point]
-            ) / dx[point]
-        elif has_left:
-            spatial_gradient[point] = (
-                velocity[point] - velocity[point - 1]
-            ) / dx[point]
-
-    if first_step:
-        temporal_acceleration = np.zeros_like(velocity)
-    else:
-        temporal_acceleration = (velocity - previous_velocity) / time_step
-
-    reynolds = (
-        np.abs(velocity)
-        * diameter
-        / KINEMATIC_VISCOSITY
-    )
-    coefficient = vardy_shear_decay_coefficient(reynolds)
-    k = np.sqrt(coefficient) / 2.0
-    return (k / (2.0 * G)) * (
-        temporal_acceleration
-        - wave_speed * np.sign(velocity) * np.abs(spatial_gradient)
+    return _iab_friction_gradient_kernel(
+        velocity,
+        previous_velocity,
+        diameter,
+        wave_speed,
+        dx,
+        time_step,
+        point_indices,
+        pipe_indices,
+        first_step,
     )

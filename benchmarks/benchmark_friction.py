@@ -80,7 +80,7 @@ def run_case(
     pipe_state = simulation.ss["pipe"]
     pipes = []
     for index, label in enumerate(pipe_state.labels):
-        segments = int(round(float(pipe_state.segments[index])))
+        segments = round(float(pipe_state.segments[index]))
         spacing_m = float(pipe_state.dx[index])
         adjusted_speed = float(pipe_state.wave_speed[index])
         pipes.append(
@@ -88,9 +88,7 @@ def run_case(
                 "pipe": str(label),
                 "segments": segments,
                 "spacing_m": spacing_m,
-                "desired_wave_speed_m_s": float(
-                    pipe_state.desired_wave_speed[index]
-                ),
+                "desired_wave_speed_m_s": float(pipe_state.desired_wave_speed[index]),
                 "adjusted_wave_speed_m_s": adjusted_speed,
                 "wave_speed_adjustment_percent": float(
                     pipe_state.wave_speed_adjustment[index]
@@ -197,9 +195,7 @@ def main() -> None:
         "iqr_measured_run_s": spread_iqr,
         "intervals": intervals,
         "median_measured_run_per_interval_s": median_runtime / intervals,
-        "measured_run_per_interval_s": [
-            runtime / intervals for runtime in runtimes
-        ],
+        "measured_run_per_interval_s": [runtime / intervals for runtime in runtimes],
     }
     print(json.dumps(report, indent=2))
 

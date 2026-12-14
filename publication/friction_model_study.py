@@ -18,11 +18,12 @@ import platform
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import numpy as np
 
@@ -79,8 +80,8 @@ def build_valve_closure_schedule(
     if not 0.0 <= initial_setting <= 1.0 or not 0.0 <= final_setting <= 1.0:
         raise ValueError("valve settings must be in [0, 1]")
 
-    start_index = int(round(start_s / time_step_s))
-    end_index = int(round(end_s / time_step_s))
+    start_index = round(start_s / time_step_s)
+    end_index = round(end_s / time_step_s)
     if not np.isclose(start_s / time_step_s, start_index, rtol=0.0, atol=1e-8):
         raise ValueError("valve start time must be grid-aligned with the time step")
     if not np.isclose(end_s / time_step_s, end_index, rtol=0.0, atol=1e-8):
@@ -105,7 +106,9 @@ def build_valve_closure_schedule(
 def snap_time_to_grid(time_s: float, time_step_s: float) -> float:
     """Snap a benchmark event time to the nearest solver grid point."""
     if not np.isfinite(time_s) or not np.isfinite(time_step_s) or time_step_s <= 0.0:
-        raise ValueError("time and time step must be finite; time step must be positive")
+        raise ValueError(
+            "time and time step must be finite; time step must be positive"
+        )
     return float(round(time_s / time_step_s) * time_step_s)
 
 
@@ -141,9 +144,7 @@ def configure_valve_closure(
     )
     simulation.assign_curve_to(valve_type, valve_name)
     solver_times = np.nextafter(schedule["time_s"], np.inf)
-    simulation.define_valve_settings(
-        valve_name, solver_times, schedule["setting"]
-    )
+    simulation.define_valve_settings(valve_name, solver_times, schedule["setting"])
     return {
         "start_s": schedule["start_s"],
         "end_s": schedule["end_s"],
@@ -174,7 +175,12 @@ class StudyConfig:
     valve_type: str = "butterfly"
     valve_curve_settings: tuple[float, ...] = (1.0, 0.8, 0.6, 0.4, 0.2, 0.0)
     valve_curve_loss_coefficients: tuple[float, ...] = (
-        0.067, 0.044, 0.024, 0.011, 0.004, 0.0
+        0.067,
+        0.044,
+        0.024,
+        0.011,
+        0.004,
+        0.0,
     )
     sensitivity_time_step_s: float = 0.005
     runtime_time_step_s: float = 0.005
@@ -204,12 +210,15 @@ class StudyConfig:
             self.observation_nodes
         ):
             raise ValueError("select at least three unique observation nodes")
-        if not 0.0 <= self.valve_initial_setting <= 1.0 or not 0.0 <= (
-            self.valve_final_setting
-        ) <= 1.0:
+        if (
+            not 0.0 <= self.valve_initial_setting <= 1.0
+            or not 0.0 <= (self.valve_final_setting) <= 1.0
+        ):
             raise ValueError("valve settings must be in [0, 1]")
         if not 0.0 <= self.valve_start_s < self.valve_end_s <= self.duration_s:
-            raise ValueError("valve closure times must satisfy 0 <= start < end <= duration")
+            raise ValueError(
+                "valve closure times must satisfy 0 <= start < end <= duration"
+            )
         for dt in self.requested_time_steps_s:
             schedule = build_valve_closure_schedule(
                 start_s=self.valve_start_s,
@@ -220,9 +229,11 @@ class StudyConfig:
             )
             if schedule["interval_count"] < 1:
                 raise ValueError("valve closure must span an integration interval")
-            time_steps = int(round(self.duration_s / dt))
+            time_steps = round(self.duration_s / dt)
             if time_steps < 1:
-                raise ValueError("duration must produce at least one sampled time point")
+                raise ValueError(
+                    "duration must produce at least one sampled time point"
+                )
             last_sample_s = (time_steps - 1) * dt
             endpoint_tolerance_s = (
                 16.0
@@ -264,10 +275,15 @@ def temporary_workspace_directory() -> Iterator[Path]:
 
 
 def _valid_case_name(value: str) -> str:
-    return "".join(character if character.isalnum() or character in "-_" else "-" for character in value)
+    return "".join(
+        character if character.isalnum() or character in "-_" else "-"
+        for character in value
+    )
 
 
-def _network_distances(wn: Any, valve_name: str, node_names: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+def _network_distances(
+    wn: Any, valve_name: str, node_names: tuple[str, ...]
+) -> dict[str, dict[str, Any]]:
     """Compute pipe-length distances from each side of the operated valve."""
     valve = wn.get_link(valve_name)
     adjacency: dict[str, list[tuple[str, float]]] = {
@@ -311,7 +327,9 @@ def _network_distances(wn: Any, valve_name: str, node_names: tuple[str, ...]) ->
             if node in distances
         ]
         if not options:
-            raise ValueError(f"observation node {node!r} is disconnected from {valve_name}")
+            raise ValueError(
+                f"observation node {node!r} is disconnected from {valve_name}"
+            )
         distance, side = min(options)
         observations[node] = {
             "node": node,
@@ -325,7 +343,7 @@ def _pipe_grid_metadata(simulation: Any) -> list[dict[str, Any]]:
     pipes = simulation.ss["pipe"]
     records = []
     for index, label in enumerate(pipes.labels):
-        segments = int(round(float(pipes.segments[index])))
+        segments = round(float(pipes.segments[index]))
         time_step_s = float(simulation.time_step)
         spacing_m = float(pipes.dx[index])
         adjusted_speed = float(pipes.wave_speed[index])
@@ -385,9 +403,7 @@ def _run_metadata(
                 "end_s": float(config.valve_end_s),
                 "closure_function": "linear",
                 "curve_settings": list(config.valve_curve_settings),
-                "curve_loss_coefficients": list(
-                    config.valve_curve_loss_coefficients
-                ),
+                "curve_loss_coefficients": list(config.valve_curve_loss_coefficients),
             },
             "friction_model": friction_model,
             "iab_normalization": iab_options["iab_normalization"],
@@ -483,7 +499,9 @@ def run_case(
     )
     if simulation.settings.num_processors != 1:
         raise RuntimeError("the reproducible friction study requires a serial run")
-    missing_nodes = set(config.observation_nodes).difference(simulation.wn.node_name_list)
+    missing_nodes = set(config.observation_nodes).difference(
+        simulation.wn.node_name_list
+    )
     if missing_nodes:
         raise ValueError(f"unknown observation nodes: {sorted(missing_nodes)}")
     valve_schedule = configure_valve_closure(
@@ -606,7 +624,9 @@ def _arrival_noise_floor_m(head_m: np.ndarray) -> float:
     return float(ARRIVAL_NOISE_TOLERANCE_ULPS * np.finfo(np.float64).eps * head_scale_m)
 
 
-def _arrival_time(time_s: np.ndarray, head_m: np.ndarray, threshold_m: float) -> float | None:
+def _arrival_time(
+    time_s: np.ndarray, head_m: np.ndarray, threshold_m: float
+) -> float | None:
     """Return the first threshold-crossing time, ignoring round-off-only signals.
 
     Excursions at or below 512 float64 epsilons times the head scale are treated
@@ -637,7 +657,9 @@ def _arrival_time(time_s: np.ndarray, head_m: np.ndarray, threshold_m: float) ->
     return float(time_s[index - 1] + fraction * (time_s[index] - time_s[index - 1]))
 
 
-def _refinement_metrics(cases_by_model_step: dict[tuple[str, float], CaseResult], config: StudyConfig) -> list[dict[str, Any]]:
+def _refinement_metrics(
+    cases_by_model_step: dict[tuple[str, float], CaseResult], config: StudyConfig
+) -> list[dict[str, Any]]:
     finest_step = min(config.requested_time_steps_s)
     rows = []
     for friction_model in config.friction_models:
@@ -666,17 +688,19 @@ def _refinement_metrics(cases_by_model_step: dict[tuple[str, float], CaseResult]
                         "friction_model": friction_model,
                         "observation_node": node,
                         "requested_time_step_s": requested_step,
-                        "effective_time_step_s": case.metadata["effective"]["time_step_s"],
-                        "reference_time_step_s": reference.metadata["effective"]["time_step_s"],
+                        "effective_time_step_s": case.metadata["effective"][
+                            "time_step_s"
+                        ],
+                        "reference_time_step_s": reference.metadata["effective"][
+                            "time_step_s"
+                        ],
                         "reference_grid_role": "finest tested numerical reference only",
                         "peak_head_difference_m": float(
                             np.max(actual_head) - np.max(reference_on_actual_grid)
                         ),
                         "waveform_rmse_m": float(
                             np.sqrt(
-                                np.mean(
-                                    (actual_head - reference_on_actual_grid) ** 2
-                                )
+                                np.mean((actual_head - reference_on_actual_grid) ** 2)
                             )
                         ),
                         "arrival_noise_floor_m": arrival_noise_floor_m,
@@ -741,7 +765,8 @@ def _write_plots(
     written = []
     comparison_step = config.sensitivity_time_step_s
     figure, axes = plt.subplots(
-        len(config.observation_nodes), 1,
+        len(config.observation_nodes),
+        1,
         figsize=(10, 3.2 * len(config.observation_nodes)),
         sharex=True,
         constrained_layout=True,
@@ -772,7 +797,11 @@ def _write_plots(
                 f"k={case.metadata['effective']['iab_k']}"
             ),
         )
-    axis.set(title=f"IAB sensitivity at {selected_node}", xlabel="Time (s)", ylabel="Head (m)")
+    axis.set(
+        title=f"IAB sensitivity at {selected_node}",
+        xlabel="Time (s)",
+        ylabel="Head (m)",
+    )
     axis.grid(True, alpha=0.25)
     axis.legend(fontsize="small")
     path = output_dir / "iab_sensitivity.png"
@@ -782,7 +811,8 @@ def _write_plots(
 
     if refinement_rows:
         figure, axes = plt.subplots(
-            1, len(config.observation_nodes),
+            1,
+            len(config.observation_nodes),
             figsize=(5 * len(config.observation_nodes), 4),
             constrained_layout=True,
         )
@@ -790,7 +820,8 @@ def _write_plots(
         for axis, node in zip(axes, config.observation_nodes):
             for model in config.friction_models:
                 selected = [
-                    row for row in refinement_rows
+                    row
+                    for row in refinement_rows
                     if row["observation_node"] == node
                     and row["friction_model"] == model
                 ]
@@ -817,8 +848,12 @@ def _write_plots(
         figure, axis = plt.subplots(figsize=(7, 4), constrained_layout=True)
         labels = [row["friction_model"] for row in runtime_rows]
         medians = [row["median_runtime_s"] for row in runtime_rows]
-        lower = [row["median_runtime_s"] - row["minimum_runtime_s"] for row in runtime_rows]
-        upper = [row["maximum_runtime_s"] - row["median_runtime_s"] for row in runtime_rows]
+        lower = [
+            row["median_runtime_s"] - row["minimum_runtime_s"] for row in runtime_rows
+        ]
+        upper = [
+            row["maximum_runtime_s"] - row["median_runtime_s"] for row in runtime_rows
+        ]
         axis.bar(labels, medians, yerr=np.array([lower, upper]), capsize=4)
         axis.set_ylabel("Total runtime (s), median and range")
         axis.grid(True, axis="y", alpha=0.25)
@@ -842,7 +877,8 @@ def benchmark_runtime(
     rows = []
     for friction_model in config.friction_models:
         warmup = run_case(
-            config, friction_model,
+            config,
+            friction_model,
             requested_time_step_s=config.runtime_time_step_s,
             case_id=f"{case_prefix}-{friction_model}-warmup",
             workspace_name=f"{case_prefix}-{friction_model}-warmup",
@@ -850,7 +886,8 @@ def benchmark_runtime(
         )
         measured = [
             run_case(
-                config, friction_model,
+                config,
+                friction_model,
                 requested_time_step_s=config.runtime_time_step_s,
                 case_id=f"{case_prefix}-{friction_model}-repeat-{index + 1}",
                 workspace_name=f"{case_prefix}-{friction_model}-repeat-{index + 1}",
@@ -865,11 +902,15 @@ def benchmark_runtime(
             {
                 "friction_model": friction_model,
                 "requested_time_step_s": config.runtime_time_step_s,
-                "effective_time_step_s": measured[0].metadata["effective"]["time_step_s"],
+                "effective_time_step_s": measured[0].metadata["effective"][
+                    "time_step_s"
+                ],
                 "configured_duration_s": config.duration_s,
                 "time_steps": steps,
                 "intervals": intervals,
-                "nominal_step_count_duration_s": float(steps * measured[0].metadata["effective"]["time_step_s"]),
+                "nominal_step_count_duration_s": float(
+                    steps * measured[0].metadata["effective"]["time_step_s"]
+                ),
                 "simulated_interval_s": float(
                     measured[0].time_s[-1] - measured[0].time_s[0]
                 ),
@@ -883,9 +924,7 @@ def benchmark_runtime(
                     np.percentile(runtimes, 75) - np.percentile(runtimes, 25)
                 ),
                 "runtime_per_interval_samples_s": (runtimes / intervals).tolist(),
-                "median_runtime_per_interval_s": float(
-                    np.median(runtimes / intervals)
-                ),
+                "median_runtime_per_interval_s": float(np.median(runtimes / intervals)),
                 "runtime_conditions": {
                     "process_count": 1,
                     "parallel": False,
@@ -922,7 +961,8 @@ def run_study(
             for model in config.friction_models:
                 case_id = f"grid-{requested_step:g}s-{model}"
                 case = run_case(
-                    config, model,
+                    config,
+                    model,
                     requested_time_step_s=requested_step,
                     case_id=case_id,
                     workspace_name=case_id,
@@ -943,7 +983,8 @@ def run_study(
         sensitivity_cases = []
         for case_id, overrides in sensitivity_specs:
             case = run_case(
-                config, "unsteady",
+                config,
+                "unsteady",
                 requested_time_step_s=config.sensitivity_time_step_s,
                 case_id=case_id,
                 workspace_name=case_id,
@@ -964,53 +1005,95 @@ def run_study(
     _csv_write(
         destination / "waveforms.csv",
         [
-            "case_id", "case_group", "friction_model", "requested_time_step_s",
-            "effective_time_step_s", "time_steps", "iab_normalization", "iab_k",
-            "iab_laminar_c_star", "observation_node", "distance_from_valve_m",
-            "time_s", "head_m",
+            "case_id",
+            "case_group",
+            "friction_model",
+            "requested_time_step_s",
+            "effective_time_step_s",
+            "time_steps",
+            "iab_normalization",
+            "iab_k",
+            "iab_laminar_c_star",
+            "observation_node",
+            "distance_from_valve_m",
+            "time_s",
+            "head_m",
         ],
         _waveform_rows(all_cases),
     )
     _csv_write(
         destination / "refinement_metrics.csv",
         [
-            "friction_model", "observation_node", "requested_time_step_s",
-            "effective_time_step_s", "reference_time_step_s", "reference_grid_role",
-            "peak_head_difference_m", "waveform_rmse_m",
-            "arrival_noise_floor_m", "arrival_threshold_m", "arrival_time_s", "reference_arrival_time_s", "arrival_time_difference_s",
+            "friction_model",
+            "observation_node",
+            "requested_time_step_s",
+            "effective_time_step_s",
+            "reference_time_step_s",
+            "reference_grid_role",
+            "peak_head_difference_m",
+            "waveform_rmse_m",
+            "arrival_noise_floor_m",
+            "arrival_threshold_m",
+            "arrival_time_s",
+            "reference_arrival_time_s",
+            "arrival_time_difference_s",
         ],
         refinement_rows,
     )
     _csv_write(
         destination / "iab_sensitivity.csv",
         [
-            "case_id", "observation_node", "friction_model", "iab_normalization",
-            "iab_k", "iab_laminar_c_star", "max_head_difference_from_default_m",
-            "waveform_rmse_from_default_m", "comparison_baseline",
+            "case_id",
+            "observation_node",
+            "friction_model",
+            "iab_normalization",
+            "iab_k",
+            "iab_laminar_c_star",
+            "max_head_difference_from_default_m",
+            "waveform_rmse_from_default_m",
+            "comparison_baseline",
         ],
         parameter_rows,
     )
     _csv_write(
         destination / "runtime_summary.csv",
         [
-            "friction_model", "requested_time_step_s", "effective_time_step_s",
-            "configured_duration_s", "time_steps", "intervals",
-            "nominal_step_count_duration_s", "simulated_interval_s",
-            "warmup_runtime_s", "repeats",
-            "runtime_samples_s", "median_runtime_s", "minimum_runtime_s",
-            "maximum_runtime_s", "iqr_runtime_s",
-            "runtime_per_interval_samples_s", "median_runtime_per_interval_s",
+            "friction_model",
+            "requested_time_step_s",
+            "effective_time_step_s",
+            "configured_duration_s",
+            "time_steps",
+            "intervals",
+            "nominal_step_count_duration_s",
+            "simulated_interval_s",
+            "warmup_runtime_s",
+            "repeats",
+            "runtime_samples_s",
+            "median_runtime_s",
+            "minimum_runtime_s",
+            "maximum_runtime_s",
+            "iqr_runtime_s",
+            "runtime_per_interval_samples_s",
+            "median_runtime_per_interval_s",
             "runtime_conditions",
         ],
         [
-            {**row, "runtime_samples_s": json.dumps(row["runtime_samples_s"]),
-             "runtime_conditions": json.dumps(row["runtime_conditions"])}
+            {
+                **row,
+                "runtime_samples_s": json.dumps(row["runtime_samples_s"]),
+                "runtime_conditions": json.dumps(row["runtime_conditions"]),
+            }
             for row in runtime_rows
         ],
     )
     plots = _write_plots(
-        destination, cases_by_model_step, sensitivity_baseline, sensitivity_cases,
-        refinement_rows, runtime_rows, config
+        destination,
+        cases_by_model_step,
+        sensitivity_baseline,
+        sensitivity_cases,
+        refinement_rows,
+        runtime_rows,
+        config,
     )
 
     metadata = {
@@ -1051,8 +1134,11 @@ def run_study(
         "cases": [case.metadata for case in all_cases],
         "runtime_summary": runtime_rows,
         "generated_files": [
-            "waveforms.csv", "refinement_metrics.csv", "iab_sensitivity.csv",
-            "runtime_summary.csv", *plots,
+            "waveforms.csv",
+            "refinement_metrics.csv",
+            "iab_sensitivity.csv",
+            "runtime_summary.csv",
+            *plots,
         ],
         "results_are_simulated_not_observed": True,
         "output_directory": str(destination),
@@ -1089,15 +1175,20 @@ def smoke_config() -> StudyConfig:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--output-dir", type=Path, default=None,
+        "--output-dir",
+        type=Path,
+        default=None,
         help="destination for generated CSV/JSON/PNG files (default: user cache)",
     )
     parser.add_argument(
-        "--repeats", type=int, default=None,
+        "--repeats",
+        type=int,
+        default=None,
         help="measured runtime repetitions per friction model (default: 3)",
     )
     parser.add_argument(
-        "--smoke", action="store_true",
+        "--smoke",
+        action="store_true",
         help="use a short duration and two coarse grids for a lightweight end-to-end run",
     )
     args = parser.parse_args(argv)
@@ -1109,7 +1200,12 @@ def main(argv: list[str] | None = None) -> None:
         config = smoke_config()
     if args.repeats is not None:
         config = replace(config, runtime_repeats=args.repeats)
-    print(json.dumps(run_study(config, output_dir=args.output_dir, runtime_repeats=args.repeats), indent=2))
+    print(
+        json.dumps(
+            run_study(config, output_dir=args.output_dir, runtime_repeats=args.repeats),
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":

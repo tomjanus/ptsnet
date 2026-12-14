@@ -40,9 +40,10 @@ repetition. The script accepts
 `--friction-model steady`, `--friction-model quasi-steady`, or
 `--friction-model unsteady` for measurements of the active models.
 
-The following measurements were taken on the current compiled/vectorized
-friction kernels using the case and Python/package versions above. Three
-measured runs were taken per mode:
+The following measurements were recorded for the then-current
+compiled/vectorized friction kernels, before the run-level IAB parameterization
+and effective-grid reporting were added. They are historical local results,
+not timings for the current code. Three measured runs were taken per mode:
 
 | Model | Warm-up runtime | Measured runtimes (3 runs) | Median |
 | --- | ---: | --- | ---: |
@@ -50,7 +51,7 @@ measured runs were taken per mode:
 | `quasi-steady` | 0.7298 s | 0.0495 s, 0.0487 s, 0.0526 s | 0.0495 s |
 | `unsteady` | 0.7645 s | 0.0616 s, 0.0559 s, 0.0563 s | 0.0563 s |
 
-Reproduce the current measurements with:
+Re-run the benchmark procedure (not these historical measurements) with:
 
 ```sh
 python benchmarks/benchmark_friction.py --friction-model steady --repeats 3

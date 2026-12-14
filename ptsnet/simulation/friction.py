@@ -303,11 +303,15 @@ def _iab_friction_gradient_kernel(
             )
             k = np.sqrt(coefficient) / 2.0
         normalization_factor = 2.0 if momentum_source_normalization else 1.0
-        gradients[point] = (k / (2.0 * G)) * normalization_factor * (
-            temporal_acceleration
-            - wave_speed[point]
-            * np.sign(velocity[point])
-            * abs(spatial_gradient[point])
+        gradients[point] = (
+            (k / (2.0 * G))
+            * normalization_factor
+            * (
+                temporal_acceleration
+                - wave_speed[point]
+                * np.sign(velocity[point])
+                * abs(spatial_gradient[point])
+            )
         )
     return gradients
 
@@ -342,7 +346,8 @@ def iab_friction_gradient(
     Reynolds-dependent value at every point; zero removes the IAB source.
     """
     if not isinstance(iab_normalization, str) or iab_normalization not in (
-        "friction-factor", "momentum-source"
+        "friction-factor",
+        "momentum-source",
     ):
         raise ValueError(
             "iab_normalization must be 'friction-factor' or 'momentum-source'"

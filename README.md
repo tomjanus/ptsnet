@@ -168,9 +168,9 @@ python simulation.py
 ```
 For more examples, please refer to the [jupyter notebooks](https://github.com/gandresr/ptsnet/tree/development/publication).
 
-See the [friction-model guide](docs/friction-models.md) for the steady default,
-the quasi-steady Darcy–Weisbach and corrected IAB unsteady modes, their
-assumptions, limitations, and supporting evidence.
+See the [friction-model guide](docs/friction-models.md) for friction-model
+selection, IAB parameter choices, effective time-step and mesh guidance, and the
+runnable TNET3 study.
 
 
 

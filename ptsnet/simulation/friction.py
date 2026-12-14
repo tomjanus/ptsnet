@@ -187,28 +187,53 @@ def quasi_steady_resistance(
     return resistance
 
 
+def _validate_iab_scalar(value: float, name: str, *, allow_zero: bool) -> float:
+    """Return a validated finite real-valued IAB scalar."""
+    if (
+        isinstance(value, (bool, np.bool_))
+        or not isinstance(value, (int, float, np.number))
+        or not np.isrealobj(value)
+    ):
+        raise ValueError(f"{name} must be a finite real scalar")
+    try:
+        numeric_value = float(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ValueError(f"{name} must be a finite real scalar") from error
+    if not np.isfinite(numeric_value) or (
+        numeric_value < 0.0 if allow_zero else numeric_value <= 0.0
+    ):
+        comparison = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"{name} must be finite and {comparison}")
+    return numeric_value
+
+
 @njit(cache=True)
-def _vardy_shear_decay_coefficient_scalar(reynolds: float) -> float:
-    """Return Vardy's shear-decay coefficient for a non-negative Reynolds number."""
+def _vardy_shear_decay_coefficient_scalar(
+    reynolds: float, laminar_c_star: float
+) -> float:
+    """Return Vardy's coefficient for a non-negative Reynolds number."""
     if reynolds <= 2000.0:
-        return 0.00476
+        return laminar_c_star
     return 7.41 / reynolds ** np.log10(14.3 / reynolds**0.05)
 
 
 def vardy_shear_decay_coefficient(
-    reynolds: float | np.ndarray,
+    reynolds: float | np.ndarray, *, laminar_c_star: float = 0.00476
 ) -> float | np.ndarray:
     """Return the Vardy shear-decay coefficient used by PTSNet's IAB model.
 
-    PTSNet adopts ``C*=0.00476`` for laminar flow (including zero flow), and
-    ``7.41 / Re**log10(14.3 / Re**0.05)`` for turbulent flow.
+    The laminar branch (including zero flow) uses ``laminar_c_star``; the
+    turbulent branch retains ``7.41 / Re**log10(14.3 / Re**0.05)``.
     """
+    laminar_c_star = _validate_iab_scalar(
+        laminar_c_star, "iab_laminar_c_star", allow_zero=False
+    )
     reynolds_array = np.asarray(reynolds, dtype=float)
     if np.any(~np.isfinite(reynolds_array)) or np.any(reynolds_array < 0.0):
         raise ValueError("Reynolds number must be finite and non-negative")
     coefficients = np.empty(reynolds_array.shape, dtype=float)
     laminar = reynolds_array <= 2000.0
-    coefficients[laminar] = 0.00476
+    coefficients[laminar] = laminar_c_star
     turbulent = ~laminar
     turbulent_reynolds = reynolds_array[turbulent]
     coefficients[turbulent] = 7.41 / turbulent_reynolds ** np.log10(
@@ -230,6 +255,10 @@ def _iab_friction_gradient_kernel(
     point_indices: np.ndarray,
     pipe_indices: np.ndarray,
     first_step: bool,
+    iab_k: float,
+    use_iab_k: bool,
+    laminar_c_star: float,
+    momentum_source_normalization: bool,
 ) -> np.ndarray:
     spatial_gradient = np.zeros_like(velocity)
     for point in range(velocity.size):
@@ -265,14 +294,24 @@ def _iab_friction_gradient_kernel(
                 velocity[point] - previous_velocity[point]
             ) / time_step
 
-        reynolds = abs(velocity[point]) * diameter[point] / KINEMATIC_VISCOSITY
-        coefficient = _vardy_shear_decay_coefficient_scalar(reynolds)
-        k = np.sqrt(coefficient) / 2.0
-        gradients[point] = (k / (2.0 * G)) * (
-            temporal_acceleration
-            - wave_speed[point]
-            * np.sign(velocity[point])
-            * abs(spatial_gradient[point])
+        if use_iab_k:
+            k = iab_k
+        else:
+            reynolds = abs(velocity[point]) * diameter[point] / KINEMATIC_VISCOSITY
+            coefficient = _vardy_shear_decay_coefficient_scalar(
+                reynolds, laminar_c_star
+            )
+            k = np.sqrt(coefficient) / 2.0
+        normalization_factor = 2.0 if momentum_source_normalization else 1.0
+        gradients[point] = (
+            (k / (2.0 * G))
+            * normalization_factor
+            * (
+                temporal_acceleration
+                - wave_speed[point]
+                * np.sign(velocity[point])
+                * abs(spatial_gradient[point])
+            )
         )
     return gradients
 
@@ -288,6 +327,9 @@ def iab_friction_gradient(
     pipe_indices: np.ndarray,
     *,
     first_step: bool = False,
+    iab_normalization: str = "friction-factor",
+    iab_k: float | None = None,
+    iab_laminar_c_star: float = 0.00476,
 ) -> np.ndarray:
     """Calculate local Vítkovský-modified Brunone friction gradients.
 
@@ -296,8 +338,26 @@ def iab_friction_gradient(
     temporal derivative is a backward difference; the spatial derivative is
     centered within each pipe, with a one-sided stencil at pipe ends. Point
     arrays must be sorted by their global point indices and include the
-    neighboring points required by these local stencils.
+    neighboring points required by these local stencils. The default
+    ``friction-factor`` normalization uses ``k/(2g)``;
+    ``momentum-source`` uses ``k/g`` with the same spatial sign operator. This
+    is a prefactor sensitivity, not an exact reproduction of Jensen et al.'s
+    complete equation, stencil, and sign convention. ``iab_k`` overrides the
+    Reynolds-dependent value at every point; zero removes the IAB source.
     """
+    if not isinstance(iab_normalization, str) or iab_normalization not in (
+        "friction-factor",
+        "momentum-source",
+    ):
+        raise ValueError(
+            "iab_normalization must be 'friction-factor' or 'momentum-source'"
+        )
+    if iab_k is not None:
+        iab_k = _validate_iab_scalar(iab_k, "iab_k", allow_zero=True)
+    iab_laminar_c_star = _validate_iab_scalar(
+        iab_laminar_c_star, "iab_laminar_c_star", allow_zero=False
+    )
+
     velocity = np.asarray(velocity, dtype=float)
     previous_velocity = np.asarray(previous_velocity, dtype=float)
     diameter = np.asarray(diameter, dtype=float)
@@ -335,4 +395,8 @@ def iab_friction_gradient(
         point_indices,
         pipe_indices,
         first_step,
+        0.0 if iab_k is None else iab_k,
+        iab_k is not None,
+        iab_laminar_c_star,
+        iab_normalization == "momentum-source",
     )

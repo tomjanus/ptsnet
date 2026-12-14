@@ -40,9 +40,10 @@ repetition. The script accepts
 `--friction-model steady`, `--friction-model quasi-steady`, or
 `--friction-model unsteady` for measurements of the active models.
 
-The following measurements were taken on the current compiled/vectorized
-friction kernels using the case and Python/package versions above. Three
-measured runs were taken per mode:
+The following measurements were recorded for the then-current
+compiled/vectorized friction kernels, before the run-level IAB parameterization
+and effective-grid reporting were added. They are historical local results,
+not timings for the current code. Three measured runs were taken per mode:
 
 | Model | Warm-up runtime | Measured runtimes (3 runs) | Median |
 | --- | ---: | --- | ---: |
@@ -50,7 +51,7 @@ measured runs were taken per mode:
 | `quasi-steady` | 0.7298 s | 0.0495 s, 0.0487 s, 0.0526 s | 0.0495 s |
 | `unsteady` | 0.7645 s | 0.0616 s, 0.0559 s, 0.0563 s | 0.0563 s |
 
-Reproduce the current measurements with:
+Re-run the benchmark procedure (not these historical measurements) with:
 
 ```sh
 python benchmarks/benchmark_friction.py --friction-model steady --repeats 3
@@ -112,6 +113,19 @@ Omitting the option selects `"steady"`. Other values raise `ValueError` during
 settings construction. The steady mode continues to use the fixed initial
 Darcy factor. Unsteady mode combines the quasi-steady Darcy resistance with
 the IAB source documented below.
+
+As a practical starting point:
+
+| Model | Use when | Important limitation |
+| --- | --- | --- |
+| `steady` | Keep the existing fixed Darcy factor and default behavior. | Does not update friction with transient local Reynolds number. |
+| `quasi-steady` | Follow local Reynolds number and flow regime. | Does not model acceleration-dependent wall shear. |
+| `unsteady` | Test the active IAB addition for a transient. | IAB is approximate; assess parameters and numerical resolution for the case. |
+
+These are model-selection distinctions, not accuracy rankings. Compare models
+under matched initial conditions, forcing, wave speeds, and effective grids.
+Neither another implementation nor a numerically finer run is physical ground
+truth.
 
 ## Quasi-steady friction
 
@@ -250,6 +264,69 @@ appendix implementation; this is an apparent factor-of-ten discrepancy. The
 adopted value is the agreed implementation choice, consistent with the value
 in Jensen et al.'s appendix code, and is explicitly covered by the formula tests.
 
+### IAB normalization and parameter choices
+
+The default coefficient normalization is the friction-factor form shown above:
+
+\[
+J_{\mathrm{IAB}} = \frac{k}{2g}
+\left(
+\frac{\partial V}{\partial t}
+-a\,\operatorname{sign}(V)\left|\frac{\partial V}{\partial x}\right|
+\right).
+\]
+
+Set `iab_normalization="momentum-source"` in `settings` to use the alternative
+prefactor \(k/g\), twice the default. This option changes the prefactor only; it
+does not reproduce every sign and spatial-stencil detail in Jensen et al.'s
+printed momentum-source equation or appendix implementation (reference 6).
+The default `"friction-factor"` normalization is unchanged.
+
+The run-level settings are:
+
+```python
+settings = {
+    "friction_model": "unsteady",
+    "iab_normalization": "friction-factor",  # or "momentum-source"
+    "iab_k": None,                            # or a finite non-negative scalar
+    "iab_laminar_c_star": 0.00476,           # 0.000476 is available for sensitivity
+}
+```
+
+With `iab_k=None`, PTSNet computes \(k=\sqrt{C^*}/2\) locally from Reynolds
+number. The following \(k\) values are derived from that formula, not measured
+or fitted calibration values:
+
+| Branch / Reynolds number | \(C^*\) used | Derived \(k\) |
+| --- | ---: | ---: |
+| Laminar, default | 0.00476 | approximately 0.0345 |
+| Laminar sensitivity | 0.000476 | approximately 0.0109 |
+| Turbulent, \(Re=10^4\) | Vardy relation | approximately 0.0167 |
+| Turbulent, \(Re=10^5\) | Vardy relation | approximately 0.00742 |
+| Turbulent, \(Re=10^6\) | Vardy relation | approximately 0.00370 |
+
+A finite, non-negative `iab_k` supplies the same constant \(k\) at every pipe
+point and time step, taking precedence over the Reynolds-dependent value.
+`iab_k=0` removes the IAB contribution, so `unsteady` reduces to `quasi-steady`
+under otherwise identical settings. `iab_laminar_c_star` must be finite and
+positive; it affects only the laminar \(C^*\) branch and is still validated
+when a constant `iab_k` is supplied.
+
+Constant coefficients reported in the literature are case- and
+convention-dependent. For example, Zhou et al. (2019, reference 13) tested
+\(k=0,\ 0.005,\ 0.015,\ 0.03\) and suggested approximately \(0.015\) for their
+rapid-filling vertical-pipe case with trapped air. Their equation uses a
+different normalization/sign convention, so these constants are not directly
+transferable to PTSNet's default equation. This is a conference case study, not
+a recommended universal value or a TNET3 calibration. Do not override the
+Reynolds-dependent default without data from a comparable event and an explicit
+conversion to the same equation convention; record the calibration data and
+uncertainty. The proceedings full text was not independently retrieved for
+this guide, so verify the reported values and equation convention against the
+original source before attempting any conversion. Duan et al. (2017, reference
+12) discuss evaluating whether unsteady friction is relevant for the transient
+being modelled.
+
 The IAB gradient is integrated along each MOC characteristic over its
 time-step travel distance. Its velocity-scale contribution is
 \(g\Delta t J_{\mathrm{IAB}}\); equivalently, its characteristic head
@@ -275,6 +352,144 @@ interaction, cavitation, two-phase flow, or temperature-dependent viscosity.
 The laminar coefficient discrepancy above is retained transparently rather
 than treated as experimentally resolved. Neither formula tests nor agreement
 between software implementations establish experimental accuracy.
+
+## Choosing a time step and effective grid
+
+PTSNet's `time_step` is a requested value, not always the value used by the
+solver. The default `wave_speed_method="optimal"` can change the effective time
+step and pipe wave speeds while choosing integer segment counts to align
+characteristics across the network. With `wave_speed_method="user"`, the
+requested time step is retained, but each pipe's segment count is derived from
+its length and desired wave speed, and its wave speed can be adjusted to align
+the characteristic grid. Thus time and space resolution are coupled: there is
+no independent segment-count control. In either method, CFL alignment is a
+numerical scheme condition, not evidence that the solution is accurate or
+physically validated.
+
+For a refinement comparison where each requested time step must be held fixed,
+use `"user"` and record the actual settings after constructing the simulation.
+For example:
+
+```python
+from ptsnet.simulation.sim import PTSNETSimulation
+from ptsnet.utils.io import get_example_path
+
+requested_time_step = 0.005
+sim = PTSNETSimulation(
+    workspace_name="grid-check",
+    inpfile=get_example_path("TNET3"),
+    settings={
+        "time_step": requested_time_step,
+        "duration": 10.0,
+        "default_wave_speed": 1000.0,
+        "wave_speed_method": "user",
+        "friction_model": "unsteady",
+        "iab_normalization": "friction-factor",
+        "iab_k": None,
+        "iab_laminar_c_star": 0.00476,
+        "save_results": False,
+        "parallel": False,
+    },
+)
+
+print("requested time step [s]:", requested_time_step)
+print("effective time step [s]:", sim.time_step)
+print("time samples:", sim.settings.time_steps)
+print("last sampled time [s]:", sim.time_stamps[-1])
+print("total pipe segments:", sim.num_segments)
+
+pipes = sim.ss["pipe"]
+for i, name in enumerate(pipes.labels):
+    courant = pipes.wave_speed[i] * sim.time_step / pipes.dx[i]
+    print(
+        name,
+        "segments:", int(pipes.segments[i]),
+        "dx [m]:", pipes.dx[i],
+        "desired a [m/s]:", pipes.desired_wave_speed[i],
+        "effective a [m/s]:", pipes.wave_speed[i],
+        "adjustment [%]:", pipes.wave_speed_adjustment[i],
+        "CFL:", courant,
+    )
+```
+
+The `sim.ss["pipe"]` values are the initialized mesh and wave-speed values used
+by the solver. Compare these effective values, not just the input settings.
+`duration` determines the number of stored time samples; because the initial
+state is included at \(t=0\), the last sample is one time step before
+`time_steps * sim.time_step`. For example, a 10 s configured duration with
+`time_step=0.005` s gives 2,000 samples and a last sample at 9.995 s.
+
+The Courant number for a pipe is \(a\Delta t/\Delta x\), using its effective
+wave speed and spacing. Under `"user"` PTSNet adjusts wave speed so this ratio
+is approximately one after segment counts are rounded. Refining `time_step`
+therefore also changes segment counts, spacing, and sometimes adjusted wave
+speeds. Treat a time-step study as a coupled time/space refinement and check
+waveform changes; CFL alignment alone is not a convergence test.
+
+## Reproduce the TNET3 study
+
+The [study script](../publication/friction_model_study.py) and
+[notebook](../publication/friction_model_study.ipynb) use the same reusable
+Python functions. From the repository root, run the full deterministic study
+with:
+
+```sh
+python publication/friction_model_study.py --output-dir /tmp/ptsnet-friction-study
+```
+
+The default run compares all three friction models on TNET3 with `VALVE-179`
+closing linearly from setting 1 to 0 over 0.1–0.2 s, and records head at
+`408-A`, `JUNCTION-23`, and `JUNCTION-13`. It uses a configured duration of
+10 s, desired wave speed of 1000 m/s, `wave_speed_method="user"`, and requested
+time steps of 0.01, 0.005, 0.0025, and 0.00125 s. Four additional cases test
+the alternate laminar \(C^*\), the `"momentum-source"` normalization,
+`iab_k=0`, and the literature example `iab_k=0.015`. The last is a
+convention-sensitive literature sensitivity, not a TNET3 calibration.
+
+The script writes CSV/JSON metadata and figures to the selected output
+directory. Metadata records the requested and effective time step, sample
+count, simulated interval, per-pipe segment count and spacing, desired and
+effective wave speeds, CFL values, IAB parameters, and runtime conditions.
+Use `--smoke` for a shorter end-to-end check; it is not a replacement for the
+full refinement study.
+
+In the recorded full run, the user-wave-speed method held the requested time
+steps and produced the following coupled grids:
+
+| Requested \(\Delta t\) [s] | Samples | Total segments | Pipe spacing range [m] | Largest absolute wave-speed adjustment |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.01 | 1,000 | 3,755 | 7.620–11.582 | 23.8% |
+| 0.005 | 2,000 | 7,512 | 4.572–5.791 | 15.8% |
+| 0.0025 | 4,000 | 15,021 | 2.438–2.629 | 5.16% |
+| 0.00125 | 8,000 | 30,052 | 1.219–1.295 | 3.63% |
+
+All reported CFL values were approximately one by construction. The sampled
+interval is shorter than the configured duration because the initial state is
+sample zero.
+
+The finest tested grid is only a numerical reference, not a demonstrated
+converged solution. For the unsteady model, waveform RMSE against the
+0.00125 s reference (linear interpolation to each coarser time grid) was:
+
+| Observation node | 0.01 s | 0.005 s | 0.0025 s |
+| --- | ---: | ---: | ---: |
+| `408-A` | 14.09 m | 5.93 m | 5.74 m |
+| `JUNCTION-23` | 4.53 m | 3.74 m | 1.17 m |
+| `JUNCTION-13` | 4.95 m | 1.64 m | 1.26 m |
+
+These differences remain material, particularly near the valve; the study does
+not establish numerical convergence. The refinement CSV also reports peak-head
+and arrival-time differences. TNET3 has no measured transient trace in the
+repository, so these results do not establish physical accuracy or validate
+the IAB coefficients.
+
+At 0.005 s (1,999 integration intervals), the recorded serial runtime medians
+over three repetitions were 0.598 s for `steady`, 1.083 s for `quasi-steady`,
+and 1.957 s for `unsteady`. These measurements used results-saving disabled;
+the script records warm-up, spread, software versions, and hardware separately.
+They are local timings for this case and host, not general performance
+estimates. They are not directly comparable to the much shorter pre-change
+benchmark near the top of this page.
 
 ## Optional TSNet Plus comparison
 
@@ -368,6 +583,15 @@ code-verification checks, not physical validation.
 11. Zielke, W. (1968). “Frequency-Dependent Friction in Transient Pipe Flow.”
     *Journal of Basic Engineering*, 90(1), 109–115.
     [doi:10.1115/1.3605049](https://doi.org/10.1115/1.3605049).
+12. Duan, H. F., Meniconi, S., Lee, P. J., Brunone, B., and Ghidaoui, M. S.
+    (2017). “Local and integral energy-based evaluation for the unsteady
+    friction relevance in transient pipe flows.” *Journal of Hydraulic
+    Engineering*, 143(7), 04017015.
+    [doi:10.1061/(ASCE)HY.1943-7900.0001304](https://doi.org/10.1061/(ASCE)HY.1943-7900.0001304).
+13. Zhou, L., Elong, A. J., and Karney, B. W. (2019). “Unsteady Friction in a
+    Rapid Filling Pipeline with Trapped Air.” *Proceedings of the 38th IAHR
+    World Congress*, 3386–3393.
+    [doi:10.3850/38WC092019-1818](https://doi.org/10.3850/38WC092019-1818).
 
 PTSNet's comparisons and regression tests provide software implementation
 evidence only; they do not independently validate the model against

@@ -44,7 +44,10 @@ class PTSNETSettings:
         'wave_speed_file_path',
         'delimiter',
         'wave_speed_method',
-        'friction_model')
+        'friction_model',
+        'iab_normalization',
+        'iab_k',
+        'iab_laminar_c_star')
 
     def __init__(self,
         time_step : float = 0.01,
@@ -62,6 +65,9 @@ class PTSNETSettings:
         delimiter = ',',
         wave_speed_method = 'optimal',
         friction_model = 'steady',
+        iab_normalization: str = 'friction-factor',
+        iab_k: float | None = None,
+        iab_laminar_c_star: float = 0.00476,
         _super = None):
 
         self._super = _super
@@ -78,6 +84,9 @@ class PTSNETSettings:
         self.delimiter = delimiter
         self.wave_speed_method = wave_speed_method
         self.friction_model = friction_model
+        self.iab_normalization = iab_normalization
+        self.iab_k = iab_k
+        self.iab_laminar_c_star = iab_laminar_c_star
         # -----------------------------------------------------
         self.time_steps = int(round(duration/time_step))
         self.defined_wave_speeds = False
@@ -97,13 +106,41 @@ class PTSNETSettings:
         return rep
 
     def __setattr__(self, name, value):
+        normalized_value = value
         if name == 'friction_model' and value not in FRICTION_MODELS:
             raise ValueError(
                 "friction_model must be 'steady', 'quasi-steady', or 'unsteady', "
                 f"not {value!r}"
             )
+        elif name == 'iab_normalization' and (
+            not isinstance(value, str)
+            or value not in ('friction-factor', 'momentum-source')
+        ):
+            raise ValueError(
+                "iab_normalization must be 'friction-factor' or 'momentum-source', "
+                f"not {value!r}"
+            )
+        elif name in ('iab_k', 'iab_laminar_c_star') and value is not None:
+            if (
+                isinstance(value, (bool, np.bool_))
+                or not isinstance(value, (int, float, np.number))
+                or not np.isrealobj(value)
+            ):
+                raise ValueError(f"{name} must be a finite real scalar")
+            try:
+                numeric_value = float(value)
+            except (TypeError, ValueError, OverflowError) as error:
+                raise ValueError(f"{name} must be a finite real scalar") from error
+            if not np.isfinite(numeric_value) or (
+                numeric_value < 0.0 if name == 'iab_k' else numeric_value <= 0.0
+            ):
+                qualifier = 'non-negative' if name == 'iab_k' else 'positive'
+                raise ValueError(f"{name} must be finite and {qualifier}")
+            normalized_value = numeric_value
+        elif name == 'iab_laminar_c_star' and value is None:
+            raise ValueError("iab_laminar_c_star must be finite and positive")
         try:
-            if self.__getattribute__(name) != value:
+            if self.__getattribute__(name) != normalized_value:
                 if name != 'settingsOK':
                     if self.warnings_on:
                         print("Warning: '%s' value has been changed to %s" % (name, str(value)))
@@ -123,7 +160,7 @@ class PTSNETSettings:
                             raise ValueError("'%s' can not be modified since settings have been defined" % name)
                     self.time_steps = int(round(self.duration/value))
 
-        object.__setattr__(self, name, value)
+        object.__setattr__(self, name, normalized_value)
 
     def to_dict(self, simplified=False):
         l = {}
@@ -566,6 +603,9 @@ class PTSNETSimulation:
             inpfile = self.inpfile,
             profiler_on = self.settings.profiler_on,
             friction_model = self.settings.friction_model,
+            iab_normalization = self.settings.iab_normalization,
+            iab_k = self.settings.iab_k,
+            iab_laminar_c_star = self.settings.iab_laminar_c_star,
             interior_point_variables = self.interior_point_variables)
 
         self.results = self.worker.results

@@ -335,6 +335,98 @@ def test_iab_gradient_uses_local_acceleration_stencils_and_vardy_coefficient():
     np.testing.assert_array_equal(zero_flow_gradient, np.zeros(5))
 
 
+def test_iab_gradient_normalization_and_coefficient_options():
+    from ptsnet.simulation.friction import (
+        iab_friction_gradient,
+        vardy_shear_decay_coefficient,
+    )
+
+    velocity = np.array([-0.01, 0.02, 0.03])
+    previous_velocity = np.array([-0.01, 0.01, 0.02])
+    diameter = np.full(3, 0.001)
+    wave_speed = np.full(3, 10.0)
+    dx = np.full(3, 2.0)
+    points = np.arange(3)
+    pipes = np.zeros(3, dtype=int)
+    dt = 0.5
+    acceleration = (velocity[1] - previous_velocity[1]) / dt
+    spatial_gradient = abs((velocity[2] - velocity[0]) / (2 * dx[1]))
+    bracket = acceleration - wave_speed[1] * spatial_gradient
+
+    default = iab_friction_gradient(
+        velocity, previous_velocity, diameter, wave_speed, dx, dt, points, pipes
+    )
+    default_k = np.sqrt(0.00476) / 2.0
+    assert default[1] == pytest.approx(default_k / (2 * 9.807) * bracket)
+
+    alternate_laminar = iab_friction_gradient(
+        velocity, previous_velocity, diameter, wave_speed, dx, dt, points, pipes,
+        iab_laminar_c_star=0.000476,
+    )
+    assert alternate_laminar[1] == pytest.approx(
+        np.sqrt(0.000476) / (4 * 9.807) * bracket
+    )
+    assert alternate_laminar[1] / default[1] == pytest.approx(np.sqrt(0.1))
+
+    constant_k = 0.25
+    fixed = iab_friction_gradient(
+        velocity, previous_velocity, diameter, wave_speed, dx, dt, points, pipes,
+        iab_k=constant_k,
+    )
+    assert fixed[1] == pytest.approx(constant_k / (2 * 9.807) * bracket)
+    momentum_source = iab_friction_gradient(
+        velocity, previous_velocity, diameter, wave_speed, dx, dt, points, pipes,
+        iab_k=constant_k, iab_normalization="momentum-source",
+    )
+    assert momentum_source[1] == pytest.approx(
+        constant_k / 9.807 * bracket
+    )
+    np.testing.assert_allclose(momentum_source, 2.0 * fixed, rtol=1e-14, atol=0.0)
+
+    turbulent_reynolds = 100000.0
+    assert vardy_shear_decay_coefficient(
+        turbulent_reynolds, laminar_c_star=0.000476
+    ) == pytest.approx(vardy_shear_decay_coefficient(turbulent_reynolds))
+
+
+def test_iab_settings_validate_parameters():
+    from ptsnet.simulation.sim import PTSNETSettings
+
+    settings = PTSNETSettings()
+    assert settings.iab_normalization == "friction-factor"
+    assert settings.iab_k is None
+    assert settings.iab_laminar_c_star == pytest.approx(0.00476)
+
+    for value in ("invalid", None):
+        with pytest.raises(ValueError, match="iab_normalization"):
+            settings.iab_normalization = value
+    for value in (-1.0, np.inf, np.nan):
+        with pytest.raises(ValueError, match="iab_k"):
+            settings.iab_k = value
+    for value in (0.0, -0.00476, np.inf, np.nan):
+        with pytest.raises(ValueError, match="iab_laminar_c_star"):
+            settings.iab_laminar_c_star = value
+
+    settings.iab_normalization = "momentum-source"
+    settings.iab_k = 0.0
+    settings.iab_laminar_c_star = 0.000476
+
+
+def test_iab_settings_round_trip_through_simplified_dict():
+    from ptsnet.simulation.sim import PTSNETSettings
+
+    settings = PTSNETSettings(
+        iab_normalization="momentum-source",
+        iab_k=0.015,
+        iab_laminar_c_star=0.000476,
+    )
+    restored = PTSNETSettings(**settings.to_dict(simplified=True))
+
+    assert restored.iab_normalization == settings.iab_normalization
+    assert restored.iab_k == settings.iab_k
+    assert restored.iab_laminar_c_star == settings.iab_laminar_c_star
+
+
 def test_unsteady_characteristics_integrate_head_gradient_with_sign_and_dt():
     from ptsnet.parallel.worker import (
         run_interior_step_unsteady as compiled_step,
@@ -566,3 +658,54 @@ def test_unsteady_simulation_updates_dead_end_compatibility_with_local_state(
     assert np.all(np.isfinite(simulation.worker.mem_pool_points.head))
     assert np.all(np.isfinite(simulation.worker.point_properties.Cp))
     assert np.all(np.isfinite(simulation.worker.point_properties.Cm))
+
+
+def test_zero_iab_k_matches_quasi_steady_simulation_within_tolerance(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+
+    def run_model(workspace_name, friction_model, **iab_settings):
+        simulation = PTSNETSimulation(
+            workspace_name=workspace_name,
+            inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+            settings={
+                "time_step": 0.01,
+                "duration": 0.06,
+                "default_wave_speed": 1000,
+                "warnings_on": False,
+                "show_progress": False,
+                "save_results": False,
+                "friction_model": friction_model,
+                **iab_settings,
+            },
+        )
+        simulation.define_valve_operation(
+            "VALVE-179",
+            initial_setting=1.0,
+            final_setting=0.0,
+            start_time=0.01,
+            end_time=0.04,
+        )
+        pipe_name = simulation.wn.pipe_name_list[0]
+        simulation.add_pipe_output(
+            "history", pipe_name, 0.5, variables=("head", "flowrate")
+        )
+        simulation.run()
+        history = simulation.interior_results["history"]
+        assert history["head"].shape == (simulation.settings.time_steps,)
+        assert history["flowrate"].shape == (simulation.settings.time_steps,)
+        return history["flowrate"], history["head"]
+
+    quasi_steady = run_model("iab-zero-quasi", "quasi-steady")
+    unsteady_zero_k = run_model("iab-zero-unsteady", "unsteady", iab_k=0.0)
+
+    # The zero-k limit is expected to match quasi-steady results within 1e-12
+    # relative and absolute tolerance to allow for floating-point arithmetic.
+    for actual, expected in zip(unsteady_zero_k, quasi_steady):
+        np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)

@@ -45,6 +45,9 @@ class Worker:
         self.time_step = kwargs['time_step']
         self.time_steps = kwargs['time_steps']
         self.friction_model = kwargs.get('friction_model', 'steady')
+        self.iab_normalization = kwargs.get('iab_normalization', 'friction-factor')
+        self.iab_k = kwargs.get('iab_k')
+        self.iab_laminar_c_star = kwargs.get('iab_laminar_c_star', 0.00476)
         self.friction_enabled = self.friction_model in ('quasi-steady', 'unsteady')
         self.mem_pool_points = None
         self.point_properties = None
@@ -459,6 +462,9 @@ class Worker:
                 self.points,
                 self.global_where.points['to_pipes'][self.points],
                 first_step=(t == 1),
+                iab_normalization=self.iab_normalization,
+                iab_k=self.iab_k,
+                iab_laminar_c_star=self.iab_laminar_c_star,
             )
             # J_u is a head-loss gradient (m/m); integrate it along a
             # characteristic over a*dt to obtain a head increment (m).

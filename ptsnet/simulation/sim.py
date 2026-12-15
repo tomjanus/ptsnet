@@ -107,11 +107,21 @@ class PTSNETSettings:
 
     def __setattr__(self, name, value):
         normalized_value = value
-        if name == 'friction_model' and value not in FRICTION_MODELS:
-            raise ValueError(
-                "friction_model must be 'steady', 'quasi-steady', or 'unsteady', "
-                f"not {value!r}"
-            )
+        if name == 'friction_model':
+            if value not in FRICTION_MODELS:
+                raise ValueError(
+                    "friction_model must be 'steady', 'quasi-steady', or 'unsteady', "
+                    f"not {value!r}"
+                )
+            if (
+                self.__dict__.get('_super') is not None
+                and name in self.__dict__
+                and value != self.__dict__[name]
+            ):
+                raise ValueError(
+                    "friction_model is fixed when a simulation is constructed; "
+                    "construct a new simulation to use a different model"
+                )
         elif name == 'iab_normalization' and (
             not isinstance(value, str)
             or value not in ('friction-factor', 'momentum-source')
@@ -161,6 +171,15 @@ class PTSNETSettings:
                     self.time_steps = int(round(self.duration/value))
 
         object.__setattr__(self, name, normalized_value)
+
+    def _restore_friction_model(self, value):
+        """Restore a serialized friction model after validating its name."""
+        if value not in FRICTION_MODELS:
+            raise ValueError(
+                "friction_model must be 'steady', 'quasi-steady', or 'unsteady', "
+                f"not {value!r}"
+            )
+        object.__setattr__(self, 'friction_model', value)
 
     def to_dict(self, simplified=False):
         l = {}
@@ -904,7 +923,9 @@ class PTSNETSimulation:
             self.storer = StorageManager(workspace_name, router = self.router)
             settings = self.storer.load_data('settings')
             for i, j in settings.items():
-                if not i == 'settingsOK':
+                if i == 'friction_model':
+                    self.settings._restore_friction_model(j)
+                elif not i == 'settingsOK':
                     self.settings.__setattr__(i, j)
                 else:
                     continue

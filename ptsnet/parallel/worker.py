@@ -18,6 +18,7 @@ from ptsnet.simulation.constants import (
 )
 from ptsnet.simulation.friction import (
     iab_friction_gradient,
+    quasi_steady_damping_coefficient,
     quasi_steady_resistance,
 )
 from ptsnet.simulation.funcs import (
@@ -435,10 +436,19 @@ class Worker:
         Q1 = self.mem_pool_points.flowrate[:,t1]
         H1 = self.mem_pool_points.head[:,t1]
 
-        # The first MOC update starts from steady conditions. Keep the
-        # original steady factor for that update, then use local flow state.
-        if self.friction_enabled and t > 1:
-            self.point_properties.R[:] = quasi_steady_resistance(
+        friction_damping = None
+        # Preserve the initialized steady resistance for the first update,
+        # while always using the stable flow-dependent MOC coefficient.
+        if self.friction_enabled:
+            if t > 1:
+                self.point_properties.R[:] = quasi_steady_resistance(
+                    Q0,
+                    self.point_properties.diameter,
+                    self.point_properties.area,
+                    self.point_properties.dx,
+                    self.point_properties.relative_roughness,
+                )
+            friction_damping = quasi_steady_damping_coefficient(
                 Q0,
                 self.point_properties.diameter,
                 self.point_properties.area,
@@ -483,23 +493,32 @@ class Worker:
                 self.point_properties.Bm,
                 self.point_properties.has_plus,
                 self.point_properties.has_minus,
-                friction_head)
+                friction_head,
+                friction_damping)
         else:
-            interior_step = (
-                run_interior_step_quasi_steady
-                if self.friction_model == 'quasi-steady'
-                else run_interior_step
-            )
-            interior_step(
-                Q0, H0, Q1, H1,
-                self.point_properties.B,
-                self.point_properties.R,
-                self.point_properties.Cp,
-                self.point_properties.Bp,
-                self.point_properties.Cm,
-                self.point_properties.Bm,
-                self.point_properties.has_plus,
-                self.point_properties.has_minus)
+            if self.friction_model == 'quasi-steady':
+                run_interior_step_quasi_steady(
+                    Q0, H0, Q1, H1,
+                    self.point_properties.B,
+                    self.point_properties.R,
+                    self.point_properties.Cp,
+                    self.point_properties.Bp,
+                    self.point_properties.Cm,
+                    self.point_properties.Bm,
+                    self.point_properties.has_plus,
+                    self.point_properties.has_minus,
+                    friction_damping)
+            else:
+                run_interior_step(
+                    Q0, H0, Q1, H1,
+                    self.point_properties.B,
+                    self.point_properties.R,
+                    self.point_properties.Cp,
+                    self.point_properties.Bp,
+                    self.point_properties.Cm,
+                    self.point_properties.Bm,
+                    self.point_properties.has_plus,
+                    self.point_properties.has_minus)
         self.profiler.stop('run_interior_step')
         ###
 

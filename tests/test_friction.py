@@ -102,6 +102,112 @@ def test_quasi_steady_resistance_matches_moc_equation():
     assert resistance[0] == pytest.approx(expected_resistance, rel=2e-13)
 
 
+def test_quasi_steady_damping_has_finite_laminar_limit_through_reversal():
+    from ptsnet.simulation.friction import (
+        quasi_steady_damping_coefficient,
+        quasi_steady_resistance,
+    )
+
+    diameter = 0.1
+    area = np.pi * diameter**2 / 4.0
+    dx = 10.0
+    flowrate = np.array([-1e-12, 0.0, 1e-12, 0.0, -1e-12, 1e-12])
+    damping = quasi_steady_damping_coefficient(
+        flowrate,
+        np.full(flowrate.shape, diameter),
+        np.full(flowrate.shape, area),
+        np.full(flowrate.shape, dx),
+        np.full(flowrate.shape, 0.001),
+    )
+    laminar_limit = 32.0 * 1.004e-6 * dx / (9.807 * diameter**2 * area)
+
+    assert np.all(np.isfinite(damping))
+    np.testing.assert_allclose(damping, laminar_limit, rtol=1e-14, atol=0.0)
+    friction_head = damping * flowrate
+    assert friction_head[1] == 0.0
+    assert friction_head[0] < 0.0
+    assert friction_head[2] > 0.0
+    np.testing.assert_allclose(
+        np.abs(friction_head[[0, 4]]), np.abs(friction_head[[2, 5]])
+    )
+
+    tiny_flow = np.array([-1e-320, 0.0, 1e-320])
+    tiny_diameter = np.full(3, diameter)
+    tiny_area = np.full(3, area)
+    tiny_dx = np.full(3, dx)
+    tiny_roughness = np.full(3, 0.001)
+    assert np.all(
+        np.isfinite(
+            quasi_steady_damping_coefficient(
+                tiny_flow, tiny_diameter, tiny_area, tiny_dx, tiny_roughness
+            )
+        )
+    )
+    tiny_resistance = quasi_steady_resistance(
+        tiny_flow, tiny_diameter, tiny_area, tiny_dx, tiny_roughness
+    )
+    assert np.all(np.isfinite(tiny_resistance))
+    assert tiny_resistance[1] == 0.0
+
+
+def test_quasi_steady_kernels_use_finite_zero_flow_damping():
+    from ptsnet.parallel.worker import (
+        run_interior_step_quasi_steady as worker_step,
+    )
+    from ptsnet.simulation.funcs import (
+        run_interior_step_quasi_steady as compiled_step,
+    )
+    from ptsnet.simulation._sfuncs import (
+        run_interior_step_quasi_steady as python_step,
+    )
+    from ptsnet.simulation.friction import quasi_steady_damping_coefficient
+
+    assert worker_step is compiled_step
+    flow = np.array([0.0, 1e-12, 0.0, -1e-12])
+    damping = quasi_steady_damping_coefficient(
+        flow,
+        np.full(flow.shape, 0.1),
+        np.full(flow.shape, np.pi * 0.1**2 / 4.0),
+        np.full(flow.shape, 10.0),
+        np.full(flow.shape, 0.001),
+    )
+    has_characteristic = np.ones(flow.shape, dtype=np.int64)
+    expected_plus = 100.0 + damping[:-2]
+    expected_minus = 100.0 + damping[2:]
+    results = []
+
+    for kernel in (python_step, compiled_step):
+        next_flow = np.zeros(flow.shape)
+        next_head = np.zeros(flow.shape)
+        cp = np.zeros(flow.shape)
+        bp = np.zeros(flow.shape)
+        cm = np.zeros(flow.shape)
+        bm = np.zeros(flow.shape)
+        kernel(
+            flow.copy(),
+            np.full(flow.shape, 100.0),
+            next_flow,
+            next_head,
+            np.full(flow.shape, 100.0),
+            np.zeros(flow.shape),
+            cp,
+            bp,
+            cm,
+            bm,
+            has_characteristic,
+            has_characteristic,
+            damping,
+        )
+        assert np.all(np.isfinite(next_flow))
+        assert np.all(np.isfinite(next_head))
+        np.testing.assert_allclose(bp[1:-1], expected_plus, rtol=1e-14, atol=0.0)
+        np.testing.assert_allclose(bm[1:-1], expected_minus, rtol=1e-14, atol=0.0)
+        results.append((next_flow, next_head, cp, bp, cm, bm))
+
+    for compiled, python in zip(*results):
+        np.testing.assert_allclose(compiled, python, rtol=1e-14, atol=0.0)
+
+
 def test_initial_relative_roughness_calibrates_to_existing_factor():
     from ptsnet.simulation.friction import calibrate_relative_roughness
 
@@ -221,6 +327,105 @@ def test_steady_friction_remains_default_and_invalid_model_is_rejected():
     settings = PTSNETSettings()
     with pytest.raises(ValueError, match="friction_model"):
         settings.friction_model = "unsupported"
+
+
+def test_simulation_rejects_post_construction_friction_model_changes(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="friction-model-lifecycle-test",
+        inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+        settings={
+            "time_step": 0.01,
+            "duration": 0.02,
+            "default_wave_speed": 1000,
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+            "friction_model": "quasi-steady",
+        },
+    )
+
+    with pytest.raises(ValueError, match="construct a new simulation"):
+        simulation.settings.friction_model = "unsteady"
+    with pytest.raises(ValueError, match="friction_model"):
+        simulation.settings.friction_model = "unsupported"
+
+    simulation.initialize()
+    assert simulation.settings.friction_model == "quasi-steady"
+    assert simulation.worker.friction_model == "quasi-steady"
+    assert hasattr(simulation.worker.point_properties, "relative_roughness")
+
+
+def test_load_restores_saved_friction_model(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import ptsnet.simulation.sim as sim_module
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="friction-model-load-test",
+        inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+        settings={
+            "time_step": 0.01,
+            "duration": 0.02,
+            "default_wave_speed": 1000,
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+            "friction_model": "steady",
+        },
+    )
+
+    saved_model = {"value": "quasi-steady"}
+
+    class FakeStorage:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def load_data(self, name):
+            if name == "settings":
+                return {
+                    "friction_model": saved_model["value"],
+                    "save_results": False,
+                }
+            if name == "inpfile":
+                return str(root / "ptsnet" / "examples" / "TNET3.inp")
+            raise AssertionError(f"unexpected stored value {name!r}")
+
+    class FakeProfiler:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def summarize_step_times(self):
+            pass
+
+    class FakeInitializer:
+        def __init__(self, *args, **kwargs):
+            self.friction_model = kwargs["friction_model"]
+
+    monkeypatch.setattr(sim_module, "StorageManager", FakeStorage)
+    monkeypatch.setattr(sim_module, "Profiler", FakeProfiler)
+    monkeypatch.setattr(sim_module, "Initializer", FakeInitializer)
+
+    simulation.load("friction-model-load-test")
+
+    assert simulation.settings.friction_model == "quasi-steady"
+    assert simulation.initializer.friction_model == "quasi-steady"
+    with pytest.raises(ValueError, match="construct a new simulation"):
+        simulation.settings.friction_model = "unsteady"
+
+    saved_model["value"] = "unsupported"
+    with pytest.raises(ValueError, match="friction_model"):
+        simulation.load("friction-model-load-test")
 
 
 def test_steady_worker_omits_friction_only_point_state(tmp_path, monkeypatch):
@@ -607,6 +812,60 @@ def test_quasi_steady_simulation_preserves_initial_then_updates_resistance(
     assert np.any(simulation.worker.point_properties.R != initial_resistance)
     simulation.run()
     assert np.all(np.isfinite(simulation.worker.mem_pool_points.flowrate))
+
+
+def test_quasi_steady_first_step_uses_zero_flow_laminar_damping(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    import ptsnet.parallel.worker as worker_module
+    from ptsnet.simulation.friction import quasi_steady_damping_coefficient
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="quasi-steady-zero-first-step-test",
+        inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+        settings={
+            "time_step": 0.01,
+            "duration": 0.02,
+            "default_wave_speed": 1000,
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+            "friction_model": "quasi-steady",
+        },
+    )
+    simulation.initialize()
+    simulation.worker.mem_pool_points.flowrate[:, 0] = 0.0
+
+    original_step = worker_module.run_interior_step_quasi_steady
+    captured_damping = []
+
+    def capture_damping(*args):
+        captured_damping.append(args[-1].copy())
+        return original_step(*args)
+
+    monkeypatch.setattr(
+        worker_module, "run_interior_step_quasi_steady", capture_damping
+    )
+    initial_resistance = simulation.worker.point_properties.R.copy()
+    simulation.run_step()
+
+    expected_damping = quasi_steady_damping_coefficient(
+        np.zeros(initial_resistance.shape),
+        simulation.worker.point_properties.diameter,
+        simulation.worker.point_properties.area,
+        simulation.worker.point_properties.dx,
+        simulation.worker.point_properties.relative_roughness,
+    )
+    np.testing.assert_allclose(captured_damping[0], expected_damping)
+    assert np.all(captured_damping[0] > 0.0)
+    np.testing.assert_array_equal(
+        simulation.worker.point_properties.R, initial_resistance
+    )
 
 
 def test_unsteady_simulation_updates_dead_end_compatibility_with_local_state(

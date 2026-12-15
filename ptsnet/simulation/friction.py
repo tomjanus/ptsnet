@@ -8,6 +8,7 @@ from numba import njit
 from ptsnet.simulation.constants import G
 
 KINEMATIC_VISCOSITY = 1.004e-6  # m²/s; water near 20 °C
+_MAX_FLOAT = np.finfo(np.float64).max
 
 
 @njit(cache=True)
@@ -175,16 +176,74 @@ def quasi_steady_resistance(
     """
     resistance = np.empty(flowrate.shape, dtype=np.float64)
     for point in range(flowrate.size):
-        velocity = flowrate[point] / area[point]
+        flow_magnitude = abs(flowrate[point])
+        velocity = flow_magnitude / area[point]
         reynolds = abs(velocity) * diameter[point] / KINEMATIC_VISCOSITY
-        factor = _darcy_friction_factor_scalar(
-            reynolds,
-            relative_roughness[point],
-        )
-        resistance[point] = (
-            factor * dx[point] / (2.0 * G * diameter[point] * area[point] ** 2)
-        )
+        if reynolds <= 2000.0:
+            damping = (
+                32.0
+                * KINEMATIC_VISCOSITY
+                * dx[point]
+                / (G * diameter[point] ** 2 * area[point])
+            )
+        else:
+            factor = _darcy_friction_factor_scalar(
+                reynolds,
+                relative_roughness[point],
+            )
+            damping = (
+                factor
+                * dx[point]
+                / (2.0 * G * diameter[point] * area[point] ** 2)
+                * flow_magnitude
+            )
+        if flow_magnitude == 0.0:
+            resistance[point] = 0.0
+        elif flow_magnitude < damping / _MAX_FLOAT:
+            resistance[point] = _MAX_FLOAT
+        else:
+            resistance[point] = damping / flow_magnitude
     return resistance
+
+
+@njit(cache=True)
+def quasi_steady_damping_coefficient(
+    flowrate: np.ndarray,
+    diameter: np.ndarray,
+    area: np.ndarray,
+    dx: np.ndarray,
+    relative_roughness: np.ndarray,
+) -> np.ndarray:
+    """Return the finite MOC damping coefficient for local flow conditions.
+
+    Unlike Darcy resistance itself, this coefficient has a finite laminar
+    limit at zero flow. It depends on flow magnitude, so the value is identical
+    for either flow direction and remains continuous through reversal.
+    """
+    damping = np.empty(flowrate.shape, dtype=np.float64)
+    for point in range(flowrate.size):
+        flow_magnitude = abs(flowrate[point])
+        velocity = flow_magnitude / area[point]
+        reynolds = velocity * diameter[point] / KINEMATIC_VISCOSITY
+        if reynolds <= 2000.0:
+            damping[point] = (
+                32.0
+                * KINEMATIC_VISCOSITY
+                * dx[point]
+                / (G * diameter[point] ** 2 * area[point])
+            )
+        else:
+            factor = _darcy_friction_factor_scalar(
+                reynolds,
+                relative_roughness[point],
+            )
+            damping[point] = (
+                factor
+                * dx[point]
+                / (2.0 * G * diameter[point] * area[point] ** 2)
+                * flow_magnitude
+            )
+    return damping
 
 
 def _validate_iab_scalar(value: float, name: str, *, allow_zero: bool) -> float:

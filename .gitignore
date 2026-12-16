@@ -26,3 +26,7 @@ tests/*.png
 log.txt
 
 .skill-manager.json
+
+literature/
+supporting_documents/
+examples/*.rpt

@@ -244,8 +244,18 @@ temporal acceleration uses adjacent time levels,
 \((V^n-V^{n-1})/\Delta t\). It is set to zero for the first MOC update, which
 starts from steady initial conditions. Spatial acceleration uses local
 neighboring points: a centered difference inside a pipe and a one-sided
-difference at its endpoints. No stencil crosses a pipe boundary. PTSNet's
-uniform pipe mesh supplies the spatial spacing.
+difference at its endpoints. No stencil crosses a pipe boundary. The
+simulation supplies each point's along-pipe coordinate, derived from its
+per-pipe uniform mesh, so the interior stencil is the second-order
+three-point formula for possibly unequal neighbouring spacings
+\(h_-=x_i-x_{i-1}\) and \(h_+=x_{i+1}-x_i\); it reduces to the usual centered
+difference when \(h_-=h_+\). Pipe ends use a first-order one-sided difference
+over the actual neighbouring interval. PTSNet's grid generation still
+creates a uniform mesh within each pipe (spacing may differ between pipes);
+the coordinate-based stencil additionally supports non-uniform point
+coordinates when `spatial_coordinates` is supplied to
+`iab_friction_gradient`, while omitting it retains the legacy
+uniform-spacing (`dx`) stencil.
 
 The Vardy shear-decay coefficient is
 

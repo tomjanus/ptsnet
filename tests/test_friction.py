@@ -594,6 +594,230 @@ def test_iab_gradient_normalization_and_coefficient_options():
     ) == pytest.approx(vardy_shear_decay_coefficient(turbulent_reynolds))
 
 
+def test_spatial_velocity_gradient_exact_for_polynomials_on_nonuniform_grid():
+    from ptsnet.simulation.friction import spatial_velocity_gradient
+
+    # Strongly graded spacings (ratios up to 5) in a single pipe.
+    x = np.array([0.0, 0.5, 2.0, 2.5, 5.0, 9.0])
+    points = np.arange(x.size)
+    pipes = np.zeros(x.size, dtype=int)
+
+    constant = spatial_velocity_gradient(np.full(x.size, 2.0), x, points, pipes)
+    np.testing.assert_allclose(constant, 0.0, atol=1e-14)
+
+    linear = spatial_velocity_gradient(3.0 * x - 1.0, x, points, pipes)
+    np.testing.assert_allclose(linear, 3.0, rtol=1e-13, atol=1e-13)
+
+    # The three-point interior formula is exact for quadratics; pipe ends
+    # use the first-order one-sided difference over the actual interval.
+    quadratic = 2.0 * x**2 + 3.0 * x + 1.0
+    gradient = spatial_velocity_gradient(quadratic, x, points, pipes)
+    np.testing.assert_allclose(
+        gradient[1:-1], 4.0 * x[1:-1] + 3.0, rtol=1e-13, atol=1e-12
+    )
+    assert gradient[0] == pytest.approx(
+        (quadratic[1] - quadratic[0]) / (x[1] - x[0])
+    )
+    assert gradient[-1] == pytest.approx(
+        (quadratic[-1] - quadratic[-2]) / (x[-1] - x[-2])
+    )
+
+
+def test_spatial_velocity_gradient_respects_pipe_boundaries_and_minimum_pipes():
+    from ptsnet.simulation.friction import spatial_velocity_gradient
+
+    # Pipe 0 has slope +2, pipe 1 slope -3, pipe 2 a single point, and
+    # pipe 3 two points. Coordinates reset at every pipe boundary.
+    x = np.array([0.0, 1.0, 3.0, 0.0, 2.0, 3.0, 0.0, 0.0, 4.0])
+    velocity = np.array([2.0, 4.0, 8.0, 10.0, 4.0, 1.0, 7.0, -1.0, 3.0])
+    points = np.arange(x.size)
+    pipes = np.array([0, 0, 0, 1, 1, 1, 2, 3, 3])
+
+    gradient = spatial_velocity_gradient(velocity, x, points, pipes)
+
+    # Exact linear fields per pipe: no stencil crosses a pipe boundary.
+    np.testing.assert_allclose(gradient[:3], 2.0, rtol=1e-13, atol=1e-13)
+    np.testing.assert_allclose(gradient[3:6], -3.0, rtol=1e-13, atol=1e-13)
+    assert gradient[6] == 0.0
+    np.testing.assert_allclose(gradient[7:], 1.0, rtol=1e-13, atol=1e-13)
+
+
+def test_spatial_velocity_gradient_second_order_convergence_on_graded_grids():
+    from ptsnet.simulation.friction import spatial_velocity_gradient
+
+    length = 10.0
+    errors = []
+    for count in (21, 41, 81, 161, 321):
+        unit = np.linspace(0.0, 1.0, count)
+        # Smoothly graded mapping with bounded but non-uniform spacing.
+        x = length * (unit + 0.25 * np.sin(2.0 * np.pi * unit) / (2.0 * np.pi))
+        velocity = np.sin(2.0 * np.pi * x / length)
+        gradient = spatial_velocity_gradient(
+            velocity, x, np.arange(count), np.zeros(count, dtype=int)
+        )
+        exact = (2.0 * np.pi / length) * np.cos(2.0 * np.pi * x / length)
+        # Interior points only: pipe ends are first-order by design.
+        errors.append(np.max(np.abs(gradient[1:-1] - exact[1:-1])))
+
+    orders = np.log2(np.asarray(errors[:-1]) / np.asarray(errors[1:]))
+    np.testing.assert_allclose(orders, 2.0, atol=0.25)
+
+
+def test_iab_gradient_nonuniform_coordinates_preserve_velocity_sign_convention():
+    from ptsnet.simulation.friction import iab_friction_gradient
+
+    x = np.array([0.0, 0.5, 2.0, 2.5, 5.0])
+    points = np.arange(x.size)
+    pipes = np.zeros(x.size, dtype=int)
+    diameter = np.full(x.size, 0.1)
+    wave_speed = np.full(x.size, 1000.0)
+    dx = np.full(x.size, 1.0)
+    dt = 0.5
+    k = 0.25
+
+    # Positive velocity with positive interior derivative 4x + 3, and the
+    # sign-reversed velocity with derivative -(4x + 3). With the temporal
+    # term suppressed, the Vitkovsky |dV/dx| term must depend on the
+    # derivative magnitude while sign(V) carries the flow direction.
+    for velocity, sign in ((2.0 * x**2 + 3.0 * x + 1.0, 1.0),
+                           (-(2.0 * x**2 + 3.0 * x + 1.0), -1.0)):
+        gradients = iab_friction_gradient(
+            velocity,
+            velocity,
+            diameter,
+            wave_speed,
+            dx,
+            dt,
+            points,
+            pipes,
+            first_step=True,
+            iab_k=k,
+            spatial_coordinates=x,
+        )
+        expected = (k / (2.0 * 9.807)) * (
+            -1000.0 * sign * np.abs(4.0 * x + 3.0)
+        )
+        np.testing.assert_allclose(
+            gradients[1:-1], expected[1:-1], rtol=1e-13, atol=1e-12
+        )
+
+
+def test_iab_gradient_coordinates_match_legacy_dx_on_uniform_pipes():
+    from ptsnet.simulation.friction import iab_friction_gradient
+
+    velocity = np.array([1.0, 3.0, 5.0, -2.0, -4.0])
+    previous_velocity = np.array([1.0, 2.0, 3.0, -1.0, -4.0])
+    diameter = np.full(5, 0.1)
+    wave_speed = np.full(5, 1000.0)
+    # Per-pipe uniform spacings: the coordinate formula must reduce to the
+    # legacy dx stencil on each pipe.
+    dx = np.array([2.0, 2.0, 2.0, 3.0, 3.0])
+    x = np.array([0.0, 2.0, 4.0, 0.0, 3.0])
+    points = np.arange(5)
+    pipes = np.array([0, 0, 0, 1, 1])
+
+    legacy = iab_friction_gradient(
+        velocity, previous_velocity, diameter, wave_speed, dx, 0.5,
+        points, pipes, iab_k=0.25,
+    )
+    on_coordinates = iab_friction_gradient(
+        velocity, previous_velocity, diameter, wave_speed, dx, 0.5,
+        points, pipes, iab_k=0.25, spatial_coordinates=x,
+    )
+    np.testing.assert_allclose(on_coordinates, legacy, rtol=1e-12, atol=1e-12)
+
+
+def test_spatial_coordinates_validation_rejects_non_increasing_within_pipe():
+    from ptsnet.simulation.friction import (
+        iab_friction_gradient,
+        spatial_velocity_gradient,
+    )
+
+    velocity = np.ones(3)
+    points = np.arange(3)
+    pipes = np.zeros(3, dtype=int)
+
+    with pytest.raises(ValueError, match="strictly increase"):
+        spatial_velocity_gradient(
+            velocity, np.array([0.0, 1.0, 1.0]), points, pipes
+        )
+    with pytest.raises(ValueError, match="strictly increase"):
+        iab_friction_gradient(
+            velocity, velocity, np.full(3, 0.1), np.full(3, 1000.0),
+            np.full(3, 1.0), 0.5, points, pipes,
+            spatial_coordinates=np.array([0.0, 2.0, 1.0]),
+        )
+    with pytest.raises(ValueError, match="finite"):
+        spatial_velocity_gradient(
+            velocity, np.array([0.0, np.nan, 2.0]), points, pipes
+        )
+    with pytest.raises(ValueError, match="matching shapes"):
+        spatial_velocity_gradient(velocity, np.array([0.0, 1.0]), points, pipes)
+
+
+def test_worker_spatial_coordinates_consistent_across_grid_generation_methods(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    from ptsnet.simulation.friction import iab_friction_gradient
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.chdir(tmp_path)
+    for method in ("optimal", "critical", "user", "dt"):
+        simulation = PTSNETSimulation(
+            workspace_name=f"iab-grid-{method}",
+            inpfile=str(root / "ptsnet" / "examples" / "TNET3.inp"),
+            settings={
+                "time_step": 0.01,
+                "duration": 0.02,
+                "default_wave_speed": 1000,
+                "wave_speed_method": method,
+                "warnings_on": False,
+                "show_progress": False,
+                "save_results": False,
+                "friction_model": "unsteady",
+            },
+        )
+        simulation.initialize()
+        worker = simulation.worker
+        coordinates = worker.point_properties.spatial_coordinate
+        pipes = worker.global_where.points["to_pipes"][worker.points]
+        same_pipe = pipes[1:] == pipes[:-1]
+        increments = np.diff(coordinates)[same_pipe]
+        assert np.all(increments > 0.0)
+        np.testing.assert_allclose(
+            increments, worker.point_properties.dx[:-1][same_pipe]
+        )
+
+        # On PTSNet's per-pipe uniform grids, the coordinate-based IAB
+        # stencil reproduces the legacy dx stencil.
+        velocity = (
+            worker.mem_pool_points.flowrate[:, 0] / worker.point_properties.area
+        )
+        wave_speed = (
+            worker.point_properties.B * 9.807 * worker.point_properties.area
+        )
+        common = dict(
+            diameter=worker.point_properties.diameter,
+            wave_speed=wave_speed,
+            dx=worker.point_properties.dx,
+            time_step=simulation.time_step,
+            point_indices=worker.points,
+            pipe_indices=pipes,
+            first_step=True,
+            iab_k=0.1,
+        )
+        legacy = iab_friction_gradient(velocity, velocity, **common)
+        on_coordinates = iab_friction_gradient(
+            velocity, velocity, spatial_coordinates=coordinates, **common
+        )
+        np.testing.assert_allclose(
+            on_coordinates, legacy, rtol=1e-12, atol=1e-12
+        )
+
+
 def test_iab_settings_validate_parameters():
     from ptsnet.simulation.sim import PTSNETSettings
 

@@ -147,6 +147,7 @@ FRICTION_POINT_PROPERTIES = {
     'diameter' : float,
     'area' : float,
     'dx' : float,
+    'spatial_coordinate' : float,
     'relative_roughness' : float,
 }
 

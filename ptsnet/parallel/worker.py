@@ -357,6 +357,10 @@ class Worker:
             self.point_properties.diameter[start:end] = self.ss['pipe'].diameter[pipe]
             self.point_properties.area[start:end] = self.ss['pipe'].area[pipe]
             self.point_properties.dx[start:end] = self.ss['pipe'].dx[pipe]
+            # Along-pipe coordinate of each point, derived from the existing
+            # per-pipe uniform mesh; resets at every pipe start.
+            self.point_properties.spatial_coordinate[start:end] = \
+                npoints * self.ss['pipe'].dx[pipe]
             self.point_properties.relative_roughness[start:end] = self.ss['pipe'].relative_roughness[pipe]
         per_unit_hl = self.ss['pipe'].head_loss[pipe] / self.ss['pipe'].segments[pipe]
         self.mem_pool_points.head[start:end,0] = shead - per_unit_hl*npoints
@@ -475,6 +479,7 @@ class Worker:
                 iab_normalization=self.iab_normalization,
                 iab_k=self.iab_k,
                 iab_laminar_c_star=self.iab_laminar_c_star,
+                spatial_coordinates=self.point_properties.spatial_coordinate,
             )
             # J_u is a head-loss gradient (m/m); integrate it along a
             # characteristic over a*dt to obtain a head increment (m).

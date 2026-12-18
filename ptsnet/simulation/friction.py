@@ -692,21 +692,35 @@ def vardy_shear_decay_coefficient(
 
 
 @njit(cache=True)
-def _iab_friction_gradient_kernel(
+def _spatial_velocity_gradient_kernel(
     velocity: np.ndarray,
-    previous_velocity: np.ndarray,
-    diameter: np.ndarray,
-    wave_speed: np.ndarray,
     dx: np.ndarray,
-    time_step: float,
+    spatial_coordinates: np.ndarray,
     point_indices: np.ndarray,
     pipe_indices: np.ndarray,
-    first_step: bool,
-    iab_k: float,
-    use_iab_k: bool,
-    laminar_c_star: float,
-    momentum_source_normalization: bool,
+    use_spatial_coordinates: bool,
 ) -> np.ndarray:
+    r"""Evaluate spatial velocity gradients within pipes in the compiled kernel.
+
+    When ``use_spatial_coordinates`` is true, interior points use the
+    second-order three-point non-uniform-grid formula with
+    ``h_minus = x_i - x_{i-1}`` and ``h_plus = x_{i+1} - x_i``:
+
+    .. math::
+
+       \left.\frac{\partial V}{\partial x}\right|_i \approx
+       -\frac{h_+}{h_-(h_-+h_+)}V_{i-1}
+       +\frac{h_+-h_-}{h_-h_+}V_i
+       +\frac{h_-}{h_+(h_-+h_+)}V_{i+1}.
+
+    When it is false, the legacy uniform-spacing stencil based on ``dx`` is
+    used, which the non-uniform formula reproduces when
+    ``h_minus = h_plus``. Pipe-end points use a first-order one-sided
+    difference over the actual neighbouring interval (or ``dx`` in legacy
+    mode); a single-point pipe has zero gradient. No stencil crosses a pipe
+    boundary: neighbours must share the pipe identifier and have consecutive
+    point indices.
+    """
     spatial_gradient = np.zeros_like(velocity)
     for point in range(velocity.size):
         has_left = (
@@ -720,17 +734,243 @@ def _iab_friction_gradient_kernel(
             and point_indices[point] + 1 == point_indices[point + 1]
         )
         if has_left and has_right:
-            spatial_gradient[point] = (velocity[point + 1] - velocity[point - 1]) / (
-                2.0 * dx[point]
-            )
+            if use_spatial_coordinates:
+                h_minus = spatial_coordinates[point] - spatial_coordinates[point - 1]
+                h_plus = spatial_coordinates[point + 1] - spatial_coordinates[point]
+                total = h_minus + h_plus
+                spatial_gradient[point] = (
+                    -(h_plus / (h_minus * total)) * velocity[point - 1]
+                    + ((h_plus - h_minus) / (h_minus * h_plus)) * velocity[point]
+                    + (h_minus / (h_plus * total)) * velocity[point + 1]
+                )
+            else:
+                spatial_gradient[point] = (
+                    velocity[point + 1] - velocity[point - 1]
+                ) / (2.0 * dx[point])
         elif has_right:
-            spatial_gradient[point] = (velocity[point + 1] - velocity[point]) / dx[
-                point
-            ]
+            if use_spatial_coordinates:
+                spacing = spatial_coordinates[point + 1] - spatial_coordinates[point]
+            else:
+                spacing = dx[point]
+            spatial_gradient[point] = (velocity[point + 1] - velocity[point]) / spacing
         elif has_left:
-            spatial_gradient[point] = (velocity[point] - velocity[point - 1]) / dx[
-                point
-            ]
+            if use_spatial_coordinates:
+                spacing = spatial_coordinates[point] - spatial_coordinates[point - 1]
+            else:
+                spacing = dx[point]
+            spatial_gradient[point] = (velocity[point] - velocity[point - 1]) / spacing
+    return spatial_gradient
+
+
+def _validate_spatial_coordinates(
+    spatial_coordinates: np.ndarray, pipe_indices: np.ndarray
+) -> None:
+    """Require finite coordinates strictly increasing within each pipe."""
+    if np.any(~np.isfinite(spatial_coordinates)):
+        raise ValueError("spatial_coordinates must be finite")
+    if spatial_coordinates.size > 1:
+        same_pipe = pipe_indices[1:] == pipe_indices[:-1]
+        if np.any(same_pipe & (np.diff(spatial_coordinates) <= 0.0)):
+            raise ValueError(
+                "spatial_coordinates must strictly increase within each pipe"
+            )
+
+
+def spatial_velocity_gradient(
+    velocity: np.ndarray,
+    spatial_coordinates: np.ndarray,
+    point_indices: np.ndarray,
+    pipe_indices: np.ndarray,
+) -> np.ndarray:
+    r"""Compute spatial velocity gradients on a possibly non-uniform grid.
+
+    Parameters
+    ----------
+    velocity : numpy.ndarray
+        Signed pipe-point velocities in metres per second.
+    spatial_coordinates : numpy.ndarray
+        Per-point coordinate along its pipe in metres (for example, distance
+        from the pipe start). Coordinates must be finite and strictly
+        increasing within each pipe; they may reset at a pipe boundary.
+    point_indices, pipe_indices : numpy.ndarray
+        Global point indices and corresponding pipe identifiers. Neighbours
+        must share a pipe identifier and have consecutive point indices for a
+        stencil to cross between them.
+
+    Returns
+    -------
+    numpy.ndarray
+        Spatial velocity gradients in 1/s, with the same shape as
+        ``velocity``. Interior points use the second-order non-uniform
+        three-point formula; pipe ends use a first-order one-sided
+        difference over the actual neighbouring interval.
+    """
+    velocity = np.asarray(velocity, dtype=float)
+    spatial_coordinates = np.asarray(spatial_coordinates, dtype=float)
+    point_indices = np.asarray(point_indices, dtype=np.int64)
+    pipe_indices = np.asarray(pipe_indices, dtype=np.int64)
+    arrays = (velocity, spatial_coordinates, point_indices, pipe_indices)
+    if any(array.ndim != 1 for array in arrays):
+        raise ValueError("spatial gradient inputs must be one-dimensional arrays")
+    if any(array.shape != velocity.shape for array in arrays[1:]):
+        raise ValueError("spatial gradient inputs must have matching shapes")
+    if np.any(np.diff(point_indices) <= 0):
+        raise ValueError("point_indices must be strictly increasing")
+    _validate_spatial_coordinates(spatial_coordinates, pipe_indices)
+    return _spatial_velocity_gradient_kernel(
+        velocity,
+        spatial_coordinates,
+        spatial_coordinates,
+        point_indices,
+        pipe_indices,
+        True,
+    )
+
+
+@njit(cache=True)
+def _iab_friction_gradient_kernel(
+    velocity: np.ndarray,
+    previous_velocity: np.ndarray,
+    diameter: np.ndarray,
+    wave_speed: np.ndarray,
+    dx: np.ndarray,
+    spatial_coordinates: np.ndarray,
+    use_spatial_coordinates: bool,
+    time_step: float,
+    point_indices: np.ndarray,
+    pipe_indices: np.ndarray,
+    first_step: bool,
+    iab_k: float,
+    use_iab_k: bool,
+    laminar_c_star: float,
+    momentum_source_normalization: bool = True,
+) -> np.ndarray:
+    r"""Evaluate local IAB head-loss gradients in the compiled point kernel.
+
+    Parameters
+    ----------
+    velocity, previous_velocity : numpy.ndarray
+        Current and previous signed pipe-point velocities in metres per
+        second.
+    diameter, dx : numpy.ndarray
+        Pipe diameters and local point spacings in metres. ``dx`` is used
+        only when ``use_spatial_coordinates`` is false.
+    spatial_coordinates : numpy.ndarray
+        Per-point along-pipe coordinates in metres, used when
+        ``use_spatial_coordinates`` is true; they must strictly increase
+        within each pipe.
+    use_spatial_coordinates : bool
+        Select the non-uniform-grid spatial stencil based on
+        ``spatial_coordinates`` instead of the legacy ``dx`` stencil.
+    wave_speed : numpy.ndarray
+        Local wave speeds in metres per second.
+    time_step : float
+        Time increment in seconds.
+    point_indices, pipe_indices : numpy.ndarray
+        Global point and pipe identifiers used to keep spatial stencils
+        within a contiguous pipe.
+    first_step : bool
+        If true, set temporal acceleration to zero.
+    iab_k : float
+        Constant coefficient used when use_iab_k is true.
+    use_iab_k : bool
+        Select the constant coefficient instead of the Reynolds-dependent
+        value.
+    laminar_c_star : float
+        Value of C-star used in the laminar branch.
+    momentum_source_normalization : bool
+        Select the k/g prefactor when true; otherwise use k/(2g).
+
+    Returns
+    -------
+    numpy.ndarray
+        Dimensionless IAB friction-gradient array.
+
+    Notes
+    -----
+    Temporal acceleration is a backward difference; spatial acceleration is
+    centered where both same-pipe neighbors exist and one-sided otherwise.
+    No stencil crosses pipe boundaries:
+
+    .. math::
+
+       V_{t,i} \approx
+       \begin{cases}
+       0, & \text{first step},\\
+       (V_i^n-V_i^{n-1})/\Delta t, & \text{otherwise},
+       \end{cases}
+       \qquad
+       V_{x,i} \approx
+       \begin{cases}
+       \text{non-uniform three-point formula}, & \text{two neighbors},\\
+       (V_{i+1}-V_i)/(x_{i+1}-x_i), & \text{right neighbor only},\\
+       (V_i-V_{i-1})/(x_i-x_{i-1}), & \text{left neighbor only},\\
+       0, & \text{no neighbor},
+       \end{cases}
+
+       where the interior formula is the second-order three-point
+       approximation documented in ``_spatial_velocity_gradient_kernel``.
+       In legacy mode (``use_spatial_coordinates`` false) the familiar
+       uniform expressions ``(V_{i+1}-V_{i-1})/(2\Delta x_i)`` and the
+       corresponding one-sided differences over ``\Delta x_i`` are used
+       instead; the non-uniform formula reduces to them when neighbouring
+       spacings are equal.
+
+       J_i = \frac{\eta k_i}{2g}
+       \left(V_{t,i}-a_i\,\operatorname{sign}(V_i)|V_{x,i}|\right),
+       \qquad
+       \eta =
+       \begin{cases}
+       2, & \text{momentum-source normalization},\\
+       1, & \text{friction-factor normalization}.
+       \end{cases}
+
+    Unless a constant iab_k is selected, the coefficient follows
+
+    .. math::
+
+       k_i=\sqrt{C^*(Re_i)}/2, \qquad Re_i=|V_i|D_i/\nu.
+
+    This is the Vítkovský sign-corrected IAB operator (Brunone et al., 2000;
+    Vítkovský et al., 2006; Abdeldayem et al., 2021). The alternative
+    normalization changes only the prefactor in this implementation. It is
+    not a complete reproduction of every equation, stencil, and sign
+    convention in Jensen et al. (2018).
+
+    References
+    ----------
+    * Brunone, B., Karney, B. W., Mecarelli, M., and Ferrante, M. (2000).
+       “Velocity Profiles and Unsteady Pipe Friction in Transient Flow.”
+       *Journal of Water Resources Planning and Management*, 126(4), 236–244.
+       https://doi.org/10.1061/(ASCE)0733-9496(2000)126:4(236)
+    * Bergant, A., Simpson, A. R., and Vítkovský, J. P. (2001).
+       “Developments in Unsteady Pipe Flow Friction Modelling.”
+       *Journal of Hydraulic Research*, 39(3), 249–257.
+       https://doi.org/10.1080/00221680109499828
+    * Vítkovský, J. P., Bergant, A., Simpson, A. R., and Lambert, M. F.
+       (2006). “Systematic Evaluation of One-Dimensional Unsteady Friction
+       Models in Simple Pipelines.” *Journal of Hydraulic Engineering*,
+       132(7), 696–708.
+       https://doi.org/10.1061/(ASCE)0733-9429(2006)132:7(696)
+    * Abdeldayem, O. M., Ferràs, D., van der Zwan, S., and Kennedy, M.
+       (2021). “Analysis of Unsteady Friction Models Used in Engineering
+       Software for Water Hammer Analysis: Implementation Case in WANDA.”
+       *Water*, 13(4), 495. https://doi.org/10.3390/w13040495
+    * Jensen, R. K., et al. (2018). “Implementation and Validation of a
+       Free Open Source 1D Water Hammer Code.” *Fluids*, 3(3), 64.
+       https://doi.org/10.3390/fluids3030064
+    * Vardy, A. E., and Brown, J. M. B. (1995). “Transient, Turbulent,
+       Smooth Pipe Friction.” *Journal of Hydraulic Research*, 33(4),
+       435–456. https://doi.org/10.1080/00221689509498654
+    """
+    spatial_gradient = _spatial_velocity_gradient_kernel(
+        velocity,
+        dx,
+        spatial_coordinates,
+        point_indices,
+        pipe_indices,
+        use_spatial_coordinates,
+    )
 
     gradients = np.empty_like(velocity)
     for point in range(velocity.size):
@@ -777,20 +1017,146 @@ def iab_friction_gradient(
     iab_normalization: str = "friction-factor",
     iab_k: float | None = None,
     iab_laminar_c_star: float = 0.00476,
+    spatial_coordinates: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Calculate local Vítkovský-modified Brunone friction gradients.
+    r"""Compute the Vítkovský-modified Brunone IAB friction gradient.
 
-    Velocities are in m/s, lengths in m, time in s, and the returned
-    friction gradient is dimensionless (m of head loss per m of pipe). The
-    temporal derivative is a backward difference; the spatial derivative is
-    centered within each pipe, with a one-sided stencil at pipe ends. Point
-    arrays must be sorted by their global point indices and include the
-    neighboring points required by these local stencils. The default
-    ``friction-factor`` normalization uses ``k/(2g)``;
-    ``momentum-source`` uses ``k/g`` with the same spatial sign operator. This
-    is a prefactor sensitivity, not an exact reproduction of Jensen et al.'s
-    complete equation, stencil, and sign convention. ``iab_k`` overrides the
-    Reynolds-dependent value at every point; zero removes the IAB source.
+    Parameters
+    ----------
+    velocity, previous_velocity : numpy.ndarray
+        Current and previous signed pipe-point velocities in metres per
+        second.
+    diameter, wave_speed, dx : numpy.ndarray
+        Pipe diameters in metres, wave speeds in metres per second, and local
+        point spacings in metres. ``dx`` supplies the spatial stencil only
+        when ``spatial_coordinates`` is not supplied.
+    time_step : float
+        Positive time increment in seconds.
+    point_indices, pipe_indices : numpy.ndarray
+        Global point indices and corresponding pipe identifiers. The point
+        indices must be strictly increasing; arrays must be one-dimensional
+        and have matching shapes. Same-pipe neighbors are used for spatial
+        differences.
+    first_step : bool, optional
+        If true, temporal acceleration is set to zero for the initial
+        steady-state step. Defaults to false.
+    iab_normalization : {"friction-factor", "momentum-source"}, optional
+        Choose the k/(2g) default or the k/g alternative. Defaults to
+        "friction-factor".
+    iab_k : float or None, optional
+        Finite non-negative constant k applied at every point. If None,
+        calculate k from local Reynolds number. Zero removes the IAB source.
+    iab_laminar_c_star : float, optional
+        Positive laminar value of C-star, defaulting to 0.00476. Used only
+        when iab_k is None.
+    spatial_coordinates : numpy.ndarray or None, optional
+        Per-point along-pipe coordinates in metres (for example, distance
+        from the pipe start). When supplied, the spatial derivative uses
+        the actual neighbouring coordinate differences and supports
+        non-uniform grids; coordinates must be finite and strictly
+        increasing within each pipe and may reset at a pipe boundary. When
+        None (default), the legacy uniform-spacing stencil based on ``dx``
+        is used, preserving previous behaviour and call patterns.
+
+    Returns
+    -------
+    numpy.ndarray
+        Dimensionless local head-loss gradient J_IAB (metres of head loss
+        per metre of pipe), with the same shape as velocity.
+
+    Raises
+    ------
+    ValueError
+        If normalization is unsupported, an IAB scalar is invalid, an input
+        array is not one-dimensional or does not have the matching shape,
+        the time step is non-finite or non-positive, diameter or spacing is
+        non-positive, point indices are not strictly increasing, or supplied
+        spatial coordinates are non-finite, misshapen, or not strictly
+        increasing within a pipe.
+
+    Notes
+    -----
+    Temporal acceleration is a backward difference. Spatial acceleration
+    uses a centered difference in the interior of each pipe and a one-sided
+    difference at a pipe end. With ``spatial_coordinates`` the interior
+    stencil is the second-order three-point non-uniform formula documented
+    in ``spatial_velocity_gradient`` and pipe ends use the actual
+    neighbouring interval; without it, the legacy ``dx`` stencil is used
+    unchanged. The first step has zero temporal acceleration.
+    Following the Vítkovský-modified Brunone formulation (Brunone et al.,
+    2000; Vítkovský et al., 2006; Abdeldayem et al., 2021), the default
+    friction-factor normalization is
+
+    .. math::
+
+       J_{\mathrm{IAB}} =
+       \frac{k}{2g}
+       \left(
+       \frac{\partial V}{\partial t}
+       -a\,\operatorname{sign}(V)
+       \left|\frac{\partial V}{\partial x}\right|
+       \right),
+       \qquad
+       k = \frac{\sqrt{C^*}}{2}.
+
+    The selectable momentum-source normalization doubles only the
+    prefactor. With the same spatial operator, its equation is
+
+    .. math::
+
+       J_{\mathrm{IAB}} = \frac{k}{g}
+       \left(\frac{\partial V}{\partial t}
+       -a\operatorname{sign}(V)\left|\frac{\partial V}{\partial x}\right|\right).
+
+    This is a normalization sensitivity, not an exact reproduction of the
+    equation and appendix implementation described by Jensen et al. (2018).
+    Unless iab_k is supplied, the coefficient uses
+
+    .. math::
+
+       C^* =
+       \begin{cases}
+       C^*_{\mathrm{lam}}, & Re \le 2000,\\
+       \displaystyle\frac{7.41}
+       {Re^{\log_{10}(14.3/Re^{0.05})}}, & Re > 2000,
+       \end{cases}
+       \qquad Re=\frac{|V|D}{\nu}.
+
+    PTSNet defaults to C-star-lam=0.00476. Jensen et al. (2018) print
+    0.000476 in the main-text equation but use 0.00476 in their appendix
+    implementation; PTSNet adopts the latter. The gradient is a source
+    term, not a velocity increment. Its characteristic velocity-scale
+    contribution is
+
+    .. math::
+
+       \Delta V_{\mathrm{IAB}}=g\Delta t J_{\mathrm{IAB}}.
+
+    References
+    ----------
+    * Brunone, B., Karney, B. W., Mecarelli, M., and Ferrante, M. (2000).
+       “Velocity Profiles and Unsteady Pipe Friction in Transient Flow.”
+       *Journal of Water Resources Planning and Management*, 126(4), 236–244.
+       https://doi.org/10.1061/(ASCE)0733-9496(2000)126:4(236)
+    * Bergant, A., Simpson, A. R., and Vítkovský, J. P. (2001).
+       “Developments in Unsteady Pipe Flow Friction Modelling.”
+       *Journal of Hydraulic Research*, 39(3), 249–257.
+       https://doi.org/10.1080/00221680109499828
+    * Vítkovský, J. P., Bergant, A., Simpson, A. R., and Lambert, M. F.
+       (2006). “Systematic Evaluation of One-Dimensional Unsteady Friction
+       Models in Simple Pipelines.” *Journal of Hydraulic Engineering*,
+       132(7), 696–708.
+       https://doi.org/10.1061/(ASCE)0733-9429(2006)132:7(696)
+    * Abdeldayem, O. M., Ferràs, D., van der Zwan, S., and Kennedy, M.
+       (2021). “Analysis of Unsteady Friction Models Used in Engineering
+       Software for Water Hammer Analysis: Implementation Case in WANDA.”
+       *Water*, 13(4), 495. https://doi.org/10.3390/w13040495
+    * Jensen, R. K., et al. (2018). “Implementation and Validation of a
+       Free Open Source 1D Water Hammer Code.” *Fluids*, 3(3), 64.
+       https://doi.org/10.3390/fluids3030064
+    * Vardy, A. E., and Brown, J. M. B. (1995). “Transient, Turbulent,
+       Smooth Pipe Friction.” *Journal of Hydraulic Research*, 33(4),
+       435–456. https://doi.org/10.1080/00221689509498654
     """
     if not isinstance(iab_normalization, str) or iab_normalization not in (
         "friction-factor",
@@ -831,6 +1197,13 @@ def iab_friction_gradient(
         raise ValueError("pipe diameter and point spacing must be positive")
     if np.any(np.diff(point_indices) <= 0):
         raise ValueError("point_indices must be strictly increasing")
+    if spatial_coordinates is not None:
+        spatial_coordinates = np.asarray(spatial_coordinates, dtype=float)
+        if spatial_coordinates.ndim != 1:
+            raise ValueError("IAB point inputs must be one-dimensional arrays")
+        if spatial_coordinates.shape != velocity.shape:
+            raise ValueError("IAB point inputs must have matching shapes")
+        _validate_spatial_coordinates(spatial_coordinates, pipe_indices)
 
     return _iab_friction_gradient_kernel(
         velocity,
@@ -838,6 +1211,8 @@ def iab_friction_gradient(
         diameter,
         wave_speed,
         dx,
+        dx if spatial_coordinates is None else spatial_coordinates,
+        spatial_coordinates is not None,
         time_step,
         point_indices,
         pipe_indices,

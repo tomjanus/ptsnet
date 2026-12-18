@@ -114,6 +114,51 @@ settings construction. The steady mode continues to use the fixed initial
 Darcy factor. Unsteady mode combines the quasi-steady Darcy resistance with
 the IAB source documented below.
 
+### Friction configuration objects
+
+As an alternative input syntax, pass a `FrictionConfig` (with an optional
+nested `IABConfig`) to the simulation constructor:
+
+```python
+from ptsnet.simulation.friction import FrictionConfig, IABConfig
+
+sim = PTSNETSimulation(
+    workspace_name="valve-closure",
+    inpfile="network.inp",
+    settings={"time_step": 0.005, "duration": 10.0},
+    friction=FrictionConfig(
+        model="unsteady",
+        kinematic_viscosity=1.004e-6,
+        friction_factor_method="epanet",   # or "colebrook"
+        iab=IABConfig(
+            coefficient_method="vardy_brown",  # or "constant" (requires k)
+            normalization="friction-factor",   # or "momentum-source"
+            k=None,
+            laminar_c_star=0.00476,
+        ),
+    ),
+)
+```
+
+The config object is flattened into the existing `PTSNETSettings` at
+construction; `PTSNETSettings` remains the single validated, serialised
+store. Precedence: a field set on the config object wins over an unset
+setting; if the same parameter is set in both places to *different*
+values, construction raises `ValueError`. Legacy flat `settings` keys
+(`friction_model`, `iab_k`, `iab_normalization`, `iab_laminar_c_star`)
+remain fully supported. Config objects serialise with
+`FrictionConfig.to_dict()` / `FrictionConfig.from_dict()`.
+
+Resolved friction state is inspectable after construction via
+`sim.friction`, a snapshot with the resolved model, kinematic viscosity,
+friction-factor method, roughness source/override, IAB parameters, and
+per-pipe copies of the calibrated relative roughness, input absolute
+roughness, and initial Darcy factor (the per-pipe arrays are `None` in
+steady mode, where those columns do not exist). Calibrated relative
+roughness is a loss-equivalent value that reproduces the initial steady
+factor under the selected correlation — not a measured material
+property. Per-point friction time series are not currently stored.
+
 As a practical starting point:
 
 | Model | Use when | Important limitation |
@@ -152,7 +197,11 @@ f = \frac{0.25}{
 
 Here \(\epsilon/D\) is the dimensionless relative roughness. The transition
 interpolation is the Dunlop polynomial used by EPANET 2.2, not a linear blend
-of laminar and turbulent factors. For \(e=\epsilon/D\), its interpolation is
+of laminar and turbulent factors. Note that the EPANET 2.2 manual prints the
+\(f_b\) term below with the opposite sign to the EPANET source code
+(`hydcoeffs.c`: \(f_b=(2+AC/(Y_2Y_3))f_a\) with \(AC=AA\cdot AB<0\)); PTSNet
+follows the source-code form, which reproduces EPANET's computed factors.
+For \(e=\epsilon/D\), its interpolation is
 
 \[
 \begin{aligned}
@@ -215,9 +264,23 @@ later updates use the pointwise local Reynolds number.
 
 This is quasi-steady friction: it follows the instantaneous local flow and
 does not model transient wall shear, convolution history, or
-acceleration-dependent unsteady friction. The fixed viscosity is not
-temperature-dependent. Agreement with another implementation is a software
-comparison, not experimental validation.
+acceleration-dependent unsteady friction. Agreement with another
+implementation is a software comparison, not experimental validation.
+
+### Quasi-steady parameters
+
+Three additional settings (also available on `FrictionConfig`) control this
+mode; all default to the behaviour documented above:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `kinematic_viscosity` [m²/s] | 1.004e-6 | ν in \(Re=\|V\|D/\nu\), for roughness calibration, quasi-steady resistance and the IAB coefficient. Must be finite and positive. Note: EPANET's own steady-state solve uses the INP `Viscosity` option; PTSNet's ν governs the transient Reynolds numbers and calibration, so keep the two consistent when comparing initial factors. |
+| `friction_factor_method` | `"epanet"` | `"epanet"` is the regime structure above (Swamee–Jain turbulent branch). `"colebrook"` keeps the laminar and Dunlop-transition branches and replaces only the turbulent branch (Re ≥ 4000) with an iterative Colebrook–White solve; its roughness calibration then inverts Colebrook–White by bisection. |
+| `roughness_source` | `"calibrated"` | `"calibrated"` is the policy above. `"input"` uses the INP absolute roughness divided by diameter (0 where unavailable) with no inversion. `"smooth"` sets ε/D = 0. |
+| `relative_roughness` | `None` | Uniform dimensionless ε/D override for all pipes. When set, it takes precedence over `roughness_source`. This is a sensitivity-study device (one value for the whole network), not a per-pipe specification. |
+
+The 2000/4000 Reynolds boundaries and the Dunlop and Vardy–Brown constants
+are part of the named correlations above and are not exposed as parameters.
 
 ## Corrected unsteady friction
 
@@ -321,6 +384,20 @@ point and time step, taking precedence over the Reynolds-dependent value.
 under otherwise identical settings. `iab_laminar_c_star` must be finite and
 positive; it affects only the laminar \(C^*\) branch and is still validated
 when a constant `iab_k` is supplied.
+
+The named coefficient calculation is selected with
+`iab_coefficient_method` (default `"vardy_brown"`, the \(C^*\) relation
+above). `"constant"` requires `iab_k` to be set and makes the constant-\(k\)
+precedence explicit; supplying `iab_k` under `"vardy_brown"` keeps the
+legacy behaviour. The empirical constants of the Vardy–Brown relation are
+part of that named correlation and are not exposed individually. Note the
+piecewise \(C^*\) definition is discontinuous at Re = 2000: the turbulent
+branch evaluates to about 0.003989 there against the laminar 0.00476 (about
+8.5% in \(k=\sqrt{C^*}/2\)), so points crossing the cutoff see a small abrupt
+coefficient change. This is retained as documented rather than smoothed.
+`J_IAB` is a signed source term in the solver's internal along-pipe
+coordinate (pipe endpoints may be reordered during initialisation), not a
+sign-definite dissipation.
 
 Constant coefficients reported in the literature are case- and
 convention-dependent. For example, Zhou et al. (2019, reference 13) tested

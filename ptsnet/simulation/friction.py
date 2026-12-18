@@ -75,7 +75,10 @@ def _darcy_friction_factor_scalar(reynolds: float, relative_roughness: float) ->
     y2 = relative_roughness / 3.7 + ab
     y3 = -2 * np.log10(y2)
     fa = 1.0 / y3**2
-    fb = fa * (2 - (aa*ab)/(y2*y3))
+    # EPANET source (hydcoeffs.c): fb = (2 + AC/(y2*y3))*fa, AC = aa*ab < 0.
+    # The EPANET 2.2 manual prints the opposite sign; the source form is
+    # the one verified against the EPANET oracle values in the tests.
+    fb = fa * (2 + (aa*ab)/(y2*y3))
     x1 = 7.0 * fa - fb
     x2 = 0.128 - 17.0 * fa + 2.5 * fb
     x3 = -0.128 + 13.0 * fa - 2.0 * fb
@@ -231,7 +234,7 @@ def darcy_friction_factor(
         y2 = relative / 3.7 + ab
         y3 = -2 * np.log10(y2)
         fa = 1.0 / y3**2
-        fb = fa * (2 - (aa*ab)/(y2*y3))
+        fb = fa * (2 + (aa*ab)/(y2*y3))
         x1 = 7.0 * fa - fb
         x2 = 0.128 - 17.0 * fa + 2.5 * fb
         x3 = -0.128 + 13.0 * fa - 2.0 * fb

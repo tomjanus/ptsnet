@@ -32,7 +32,9 @@ from ptsnet.utils.wntr_compat import get_network_graph
 class Initializer:
 
     def __init__(self, inpfile, period = 0, skip_compatibility_check = False, warnings_on = True,
-        friction_model = 'steady', _super = None):
+        friction_model = 'steady', kinematic_viscosity = KINEMATIC_VISCOSITY,
+        friction_factor_method = 'epanet', roughness_source = 'calibrated',
+        relative_roughness = None, _super = None):
         self.wn = get_water_network(inpfile)
         self.ng = get_network_graph(self.wn)
         self._super = _super
@@ -41,6 +43,10 @@ class Initializer:
             period=period,
             wn=self.wn,
             friction_model=friction_model,
+            kinematic_viscosity=kinematic_viscosity,
+            friction_factor_method=friction_factor_method,
+            roughness_source=roughness_source,
+            relative_roughness=relative_roughness,
         )
         self.num_points = 0
         self.num_segments = 0
@@ -286,7 +292,9 @@ def get_water_network(inpfile):
     ENFile = InpFile()
     return ENFile.read(inpfile)
 
-def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'steady'):
+def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'steady',
+    kinematic_viscosity = KINEMATIC_VISCOSITY, friction_factor_method = 'epanet',
+    roughness_source = 'calibrated', relative_roughness = None):
 
     # EPANET initialization
 
@@ -465,14 +473,24 @@ def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'ste
         for pipe in range(len(ss['pipe'].diameter)):
             diameter = ss['pipe'].diameter[pipe]
             velocity = abs(ss['pipe'].velocity[pipe])
-            reynolds = velocity * diameter / KINEMATIC_VISCOSITY
+            reynolds = velocity * diameter / kinematic_viscosity
             roughness = ss['pipe'].roughness[pipe]
-            ss['pipe'].relative_roughness[pipe] = calibrate_relative_roughness(
-                initial_friction_factor=ss['pipe'].ffactor[pipe],
-                reynolds=reynolds,
-                diameter=diameter,
-                input_roughness=roughness if roughness > 0.0 else None,
-            )
+            if relative_roughness is not None:
+                ss['pipe'].relative_roughness[pipe] = float(relative_roughness)
+            elif roughness_source == 'smooth':
+                ss['pipe'].relative_roughness[pipe] = 0.0
+            elif roughness_source == 'input':
+                ss['pipe'].relative_roughness[pipe] = (
+                    float(roughness) / diameter if roughness > 0.0 else 0.0
+                )
+            else:
+                ss['pipe'].relative_roughness[pipe] = calibrate_relative_roughness(
+                    initial_friction_factor=ss['pipe'].ffactor[pipe],
+                    reynolds=reynolds,
+                    diameter=diameter,
+                    input_roughness=roughness if roughness > 0.0 else None,
+                    friction_factor_method=friction_factor_method,
+                )
 
     # ss['pipe'].ffactor[ss['pipe'].ffactor >= CEIL_FFACTOR] = CEIL_FFACTOR
     # ss['pipe'].ffactor[ss['pipe'].ffactor <= FLOOR_FFACTOR] = FLOOR_FFACTOR

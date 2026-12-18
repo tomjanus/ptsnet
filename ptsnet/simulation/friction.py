@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
 import numpy as np
 from numba import njit
 
@@ -10,9 +12,213 @@ from ptsnet.simulation.constants import G
 KINEMATIC_VISCOSITY = 1.004e-6  # m²/s; water near 20 °C
 _MAX_FLOAT = np.finfo(np.float64).max
 
+FRICTION_MODELS = ('steady', 'quasi-steady', 'unsteady')
+FRICTION_FACTOR_METHODS = ('epanet', 'colebrook')
+ROUGHNESS_SOURCES = ('calibrated', 'input', 'smooth')
+IAB_COEFFICIENT_METHODS = ('vardy_brown', 'constant')
+IAB_NORMALIZATIONS = ('friction-factor', 'momentum-source')
+
+
+@dataclass(frozen=True)
+class IABConfig:
+    """Unsteady (IAB) friction options; ``None`` means "not set here".
+
+    Unset fields fall back to the legacy flat ``settings`` keys and then
+    to the ``PTSNETSettings`` defaults. ``k`` is the Brunone coefficient
+    itself (not C-star); ``laminar_c_star`` is the laminar C-star value.
+    """
+
+    coefficient_method: str | None = None
+    normalization: str | None = None
+    k: float | None = None
+    laminar_c_star: float | None = None
+
+    def __post_init__(self):
+        if self.coefficient_method is not None and self.coefficient_method not in IAB_COEFFICIENT_METHODS:
+            raise ValueError(f"iab coefficient_method must be one of {IAB_COEFFICIENT_METHODS}, not {self.coefficient_method!r}")
+        if self.normalization is not None and self.normalization not in IAB_NORMALIZATIONS:
+            raise ValueError(f"iab normalization must be one of {IAB_NORMALIZATIONS}, not {self.normalization!r}")
+        if self.k is not None:
+            object.__setattr__(self, 'k', _validate_iab_scalar(self.k, 'iab_k', allow_zero=True))
+        if self.laminar_c_star is not None:
+            object.__setattr__(self, 'laminar_c_star', _validate_iab_scalar(self.laminar_c_star, 'iab_laminar_c_star', allow_zero=False))
+
+    def to_flat_dict(self) -> dict:
+        flat = {}
+        if self.coefficient_method is not None:
+            flat['iab_coefficient_method'] = self.coefficient_method
+        if self.normalization is not None:
+            flat['iab_normalization'] = self.normalization
+        if self.k is not None:
+            flat['iab_k'] = self.k
+        if self.laminar_c_star is not None:
+            flat['iab_laminar_c_star'] = self.laminar_c_star
+        return flat
+
+    def to_dict(self) -> dict:
+        out = {}
+        if self.coefficient_method is not None:
+            out['coefficient_method'] = self.coefficient_method
+        if self.normalization is not None:
+            out['normalization'] = self.normalization
+        if self.k is not None:
+            out['k'] = self.k
+        if self.laminar_c_star is not None:
+            out['laminar_c_star'] = self.laminar_c_star
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict) -> 'IABConfig':
+        return cls(
+            coefficient_method=data.get('coefficient_method'),
+            normalization=data.get('normalization'),
+            k=data.get('k'),
+            laminar_c_star=data.get('laminar_c_star'),
+        )
+
+
+@dataclass(frozen=True)
+class FrictionConfig:
+    """Friction options accepted as ``PTSNETSimulation(..., friction=...)``.
+
+    ``None`` fields are unset and defer to the flat ``settings`` keys,
+    then to ``PTSNETSettings`` defaults. ``model`` selects 'steady',
+    'quasi-steady' or 'unsteady'. ``relative_roughness`` is a uniform
+    dimensionless epsilon/D override for all pipes; when set it takes
+    precedence over ``roughness_source``.
+    """
+
+    model: str | None = None
+    kinematic_viscosity: float | None = None
+    friction_factor_method: str | None = None
+    relative_roughness: float | None = None
+    roughness_source: str | None = None
+    iab: IABConfig | None = None
+
+    def __post_init__(self):
+        if self.model is not None and self.model not in FRICTION_MODELS:
+            raise ValueError(f"friction model must be one of {FRICTION_MODELS}, not {self.model!r}")
+        if self.kinematic_viscosity is not None:
+            object.__setattr__(self, 'kinematic_viscosity', _validate_iab_scalar(self.kinematic_viscosity, 'kinematic_viscosity', allow_zero=False))
+        if self.friction_factor_method is not None and self.friction_factor_method not in FRICTION_FACTOR_METHODS:
+            raise ValueError(f"friction_factor_method must be one of {FRICTION_FACTOR_METHODS}, not {self.friction_factor_method!r}")
+        if self.relative_roughness is not None:
+            object.__setattr__(self, 'relative_roughness', _validate_iab_scalar(self.relative_roughness, 'relative_roughness', allow_zero=True))
+        if self.roughness_source is not None and self.roughness_source not in ROUGHNESS_SOURCES:
+            raise ValueError(f"roughness_source must be one of {ROUGHNESS_SOURCES}, not {self.roughness_source!r}")
+        if self.iab is not None and not isinstance(self.iab, IABConfig):
+            raise ValueError("friction iab must be an IABConfig or None")
+
+    def to_flat_dict(self) -> dict:
+        flat = {}
+        if self.model is not None:
+            flat['friction_model'] = self.model
+        if self.kinematic_viscosity is not None:
+            flat['kinematic_viscosity'] = self.kinematic_viscosity
+        if self.friction_factor_method is not None:
+            flat['friction_factor_method'] = self.friction_factor_method
+        if self.relative_roughness is not None:
+            flat['relative_roughness'] = self.relative_roughness
+        if self.roughness_source is not None:
+            flat['roughness_source'] = self.roughness_source
+        if self.iab is not None:
+            flat.update(self.iab.to_flat_dict())
+        return flat
+
+    def to_dict(self) -> dict:
+        out = {}
+        if self.model is not None:
+            out['model'] = self.model
+        if self.kinematic_viscosity is not None:
+            out['kinematic_viscosity'] = self.kinematic_viscosity
+        if self.friction_factor_method is not None:
+            out['friction_factor_method'] = self.friction_factor_method
+        if self.relative_roughness is not None:
+            out['relative_roughness'] = self.relative_roughness
+        if self.roughness_source is not None:
+            out['roughness_source'] = self.roughness_source
+        if self.iab is not None:
+            out['iab'] = self.iab.to_dict()
+        return out
+
+    @classmethod
+    def from_dict(cls, data: dict) -> 'FrictionConfig':
+        iab = data.get('iab')
+        return cls(
+            model=data.get('model'),
+            kinematic_viscosity=data.get('kinematic_viscosity'),
+            friction_factor_method=data.get('friction_factor_method'),
+            relative_roughness=data.get('relative_roughness'),
+            roughness_source=data.get('roughness_source'),
+            iab=None if iab is None else IABConfig.from_dict(iab),
+        )
+
+
+def flatten_friction_config(settings: dict, friction: FrictionConfig | None) -> dict:
+    """Merge a ``FrictionConfig`` into a settings dict (config wins when set).
+
+    A key present in both layers with different values is a ``ValueError``;
+    identical values are accepted. The input dict is not mutated.
+    """
+    merged = dict(settings)
+    if friction is None:
+        return merged
+    if not isinstance(friction, FrictionConfig):
+        raise ValueError("friction must be a FrictionConfig or None")
+    for key, value in friction.to_flat_dict().items():
+        if key in merged and merged[key] != value:
+            raise ValueError(
+                f"Conflicting friction values for {key!r}: settings={merged[key]!r}, friction={value!r}; set it in only one place"
+            )
+        merged[key] = value
+    return merged
+
+
+@dataclass(frozen=True, eq=False)
+class FrictionDiagnostics:
+    """Resolved friction snapshot exposed as ``PTSNETSimulation.friction``.
+
+    Per-pipe arrays are copies from the initialised steady state when
+    available (dynamic modes); they are ``None`` in steady mode, where
+    the per-pipe friction columns do not exist. ``initial_friction_factor``
+    is the frozen EPANET-derived Darcy factor ``f0`` per pipe.
+    """
+
+    model: str
+    kinematic_viscosity: float
+    friction_factor_method: str
+    roughness_source: str
+    relative_roughness_override: float | None
+    iab_coefficient_method: str
+    iab_normalization: str
+    iab_k: float | None
+    iab_laminar_c_star: float
+    pipe_labels: tuple = ()
+    relative_roughness: np.ndarray | None = field(default=None, compare=False)
+    input_roughness: np.ndarray | None = field(default=None, compare=False)
+    initial_friction_factor: np.ndarray | None = field(default=None, compare=False)
+
 
 @njit(cache=True)
-def _darcy_friction_factor_scalar(reynolds: float, relative_roughness: float) -> float:
+def _colebrook_friction_factor_scalar(reynolds: float, relative_roughness: float) -> float:
+    """Iterative Colebrook-White factor: 1/sqrt(f) = -2*log10(e/3.7 + 2.51/(Re*sqrt(f)))."""
+    # Initial guess from the Swamee-Jain explicit approximation (x = 1/sqrt(f)).
+    x = -2.0 * np.log10(relative_roughness / 3.7 + 5.74 / reynolds**0.9)
+    if not np.isfinite(x) or x <= 0.0:
+        # Colebrook has no admissible root for such inputs; fall back to
+        # the explicit approximation rather than returning a non-finite f.
+        return 0.25 / np.log10(relative_roughness / 3.7 + 5.74 / reynolds**0.9) ** 2
+    for _ in range(100):
+        x_new = -2.0 * np.log10(relative_roughness / 3.7 + 2.51 * x / reynolds)
+        if abs(x_new - x) < 1e-13 * x:
+            x = x_new
+            break
+        x = x_new
+    return 1.0 / x**2
+
+
+@njit(cache=True)
+def _darcy_friction_factor_scalar(reynolds: float, relative_roughness: float, use_colebrook: bool = False) -> float:
     r"""Evaluate the Darcy–Weisbach friction factor.
 
     Parameters
@@ -64,7 +270,9 @@ def _darcy_friction_factor_scalar(reynolds: float, relative_roughness: float) ->
     if reynolds <= 2000.0:
         return 64.0 / reynolds
     if reynolds >= 4000.0:
-        # For fully turbulent flow we use Swamee and Jain approximation to the Colebrook - White equation (Bhave, 1991) 
+        if use_colebrook:
+            return _colebrook_friction_factor_scalar(reynolds, relative_roughness)
+        # For fully turbulent flow we use Swamee and Jain approximation to the Colebrook - White equation (Bhave, 1991)
         return 0.25 / np.log10(relative_roughness / 3.7 + 5.74 / reynolds**0.9) ** 2
 
     # For transitional flow f is computed using a cubic interpolation formula derived from the Moody Diagram 
@@ -83,7 +291,7 @@ def _darcy_friction_factor_scalar(reynolds: float, relative_roughness: float) ->
     x2 = 0.128 - 17.0 * fa + 2.5 * fb
     x3 = -0.128 + 13.0 * fa - 2.0 * fb
     x4 = 0.032 - 3.0 * fa + 0.5 * fb
-    return x1 + r * (x2 + r * (x3 + r * x4)) 
+    return x1 + r * (x2 + r * (x3 + r * x4))
 
 
 @njit(cache=True)
@@ -139,9 +347,32 @@ def _calibrate_transition_roughness(
     return (lower + upper) / 2.0
 
 
+@njit(cache=True)
+def _calibrate_turbulent_roughness_colebrook(
+    initial_friction_factor: float,
+    reynolds: float,
+) -> float:
+    """Invert the Colebrook-White relation for epsilon/D in [0, 1] by bisection.
+
+    Returns -1.0 when the target factor is outside the attainable range.
+    """
+    if initial_friction_factor < _darcy_friction_factor_scalar(reynolds, 0.0, True) or initial_friction_factor > _darcy_friction_factor_scalar(reynolds, 1.0, True):
+        return -1.0
+    lower = 0.0
+    upper = 1.0
+    for _ in range(64):
+        midpoint = (lower + upper) / 2.0
+        if _darcy_friction_factor_scalar(reynolds, midpoint, True) < initial_friction_factor:
+            lower = midpoint
+        else:
+            upper = midpoint
+    return (lower + upper) / 2.0
+
+
 def darcy_friction_factor(
     reynolds: float | np.ndarray,
     relative_roughness: float | np.ndarray,
+    method: str = "epanet",
 ) -> float | np.ndarray:
     r"""Compute Darcy friction factors using EPANET 2.2 regime correlations.
 
@@ -203,6 +434,8 @@ def darcy_friction_factor(
        Pipe-Flow Problems.” *Journal of the Hydraulics Division*, 102(5),
        657–664. https://doi.org/10.1061/JYCEAJ.0004542
     """
+    if not isinstance(method, str) or method not in FRICTION_FACTOR_METHODS:
+        raise ValueError(f"friction factor method must be one of {FRICTION_FACTOR_METHODS}, not {method!r}")
     reynolds_array, roughness_array = np.broadcast_arrays(
         np.asarray(reynolds, dtype=float),
         np.asarray(relative_roughness, dtype=float),
@@ -219,9 +452,15 @@ def darcy_friction_factor(
     turbulent = reynolds_array >= 4000.0
     turbulent_reynolds = reynolds_array[turbulent]
     turbulent_roughness = roughness_array[turbulent]
-    factors[turbulent] = (
-        0.25 / np.log10(turbulent_roughness / 3.7 + 5.74 / turbulent_reynolds**0.9) ** 2
-    )
+    if method == "colebrook":
+        factors[turbulent] = np.array([
+            _darcy_friction_factor_scalar(float(re), float(rough), True)
+            for re, rough in zip(turbulent_reynolds, turbulent_roughness)
+        ])
+    else:
+        factors[turbulent] = (
+            0.25 / np.log10(turbulent_roughness / 3.7 + 5.74 / turbulent_reynolds**0.9) ** 2
+        )
 
     transitional = (reynolds_array > 2000.0) & (reynolds_array < 4000.0)
     if np.any(transitional):
@@ -251,6 +490,7 @@ def calibrate_relative_roughness(
     reynolds: float,
     diameter: float,
     input_roughness: float | None,
+    friction_factor_method: str = "epanet",
 ) -> float:
     r"""Calibrate relative roughness to reproduce the initial Darcy factor.
 
@@ -314,6 +554,8 @@ def calibrate_relative_roughness(
         not np.isfinite(input_roughness) or input_roughness < 0.0
     ):
         raise ValueError("Darcy roughness must be finite and non-negative")
+    if not isinstance(friction_factor_method, str) or friction_factor_method not in FRICTION_FACTOR_METHODS:
+        raise ValueError(f"friction_factor_method must be one of {FRICTION_FACTOR_METHODS}, not {friction_factor_method!r}")
 
     input_relative_roughness = (
         0.0 if input_roughness is None else input_roughness / diameter
@@ -327,6 +569,13 @@ def calibrate_relative_roughness(
         return float(input_relative_roughness)
 
     if reynolds >= 4000.0:
+        if friction_factor_method == "colebrook":
+            relative_roughness = _calibrate_turbulent_roughness_colebrook(
+                float(initial_friction_factor), float(reynolds)
+            )
+            if relative_roughness < 0.0:
+                return float(input_relative_roughness)
+            return float(relative_roughness)
         relative_roughness = 3.7 * (
             10.0 ** (-0.5 / np.sqrt(initial_friction_factor)) - 5.74 / reynolds**0.9
         )
@@ -350,6 +599,8 @@ def quasi_steady_resistance(
     area: np.ndarray,
     dx: np.ndarray,
     relative_roughness: np.ndarray,
+    kinematic_viscosity: float = KINEMATIC_VISCOSITY,
+    use_colebrook: bool = False,
 ) -> np.ndarray:
     r"""Compute pointwise Darcy resistance coefficients for an MOC update.
 
@@ -414,11 +665,11 @@ def quasi_steady_resistance(
     for point in range(flowrate.size):
         flow_magnitude = abs(flowrate[point])
         velocity = flow_magnitude / area[point]
-        reynolds = abs(velocity) * diameter[point] / KINEMATIC_VISCOSITY
+        reynolds = abs(velocity) * diameter[point] / kinematic_viscosity
         if reynolds <= 2000.0:
             damping = (
                 32.0
-                * KINEMATIC_VISCOSITY
+                * kinematic_viscosity
                 * dx[point]
                 / (G * diameter[point] ** 2 * area[point])
             )
@@ -426,6 +677,7 @@ def quasi_steady_resistance(
             factor = _darcy_friction_factor_scalar(
                 reynolds,
                 relative_roughness[point],
+                use_colebrook,
             )
             damping = (
                 factor
@@ -449,6 +701,8 @@ def quasi_steady_damping_coefficient(
     area: np.ndarray,
     dx: np.ndarray,
     relative_roughness: np.ndarray,
+    kinematic_viscosity: float = KINEMATIC_VISCOSITY,
+    use_colebrook: bool = False,
 ) -> np.ndarray:
     r"""Compute the pointwise MOC damping coefficient R*abs(Q).
 
@@ -511,11 +765,11 @@ def quasi_steady_damping_coefficient(
     for point in range(flowrate.size):
         flow_magnitude = abs(flowrate[point])
         velocity = flow_magnitude / area[point]
-        reynolds = velocity * diameter[point] / KINEMATIC_VISCOSITY
+        reynolds = velocity * diameter[point] / kinematic_viscosity
         if reynolds <= 2000.0:
             damping[point] = (
                 32.0
-                * KINEMATIC_VISCOSITY
+                * kinematic_viscosity
                 * dx[point]
                 / (G * diameter[point] ** 2 * area[point])
             )
@@ -523,6 +777,7 @@ def quasi_steady_damping_coefficient(
             factor = _darcy_friction_factor_scalar(
                 reynolds,
                 relative_roughness[point],
+                use_colebrook,
             )
             damping[point] = (
                 factor
@@ -847,6 +1102,7 @@ def _iab_friction_gradient_kernel(
     use_iab_k: bool,
     laminar_c_star: float,
     momentum_source_normalization: bool = True,
+    kinematic_viscosity: float = KINEMATIC_VISCOSITY,
 ) -> np.ndarray:
     r"""Evaluate local IAB head-loss gradients in the compiled point kernel.
 
@@ -987,7 +1243,7 @@ def _iab_friction_gradient_kernel(
         if use_iab_k:
             k = iab_k
         else:
-            reynolds = abs(velocity[point]) * diameter[point] / KINEMATIC_VISCOSITY
+            reynolds = abs(velocity[point]) * diameter[point] / kinematic_viscosity
             coefficient = _vardy_shear_decay_coefficient_scalar(
                 reynolds, laminar_c_star
             )
@@ -1021,6 +1277,7 @@ def iab_friction_gradient(
     iab_k: float | None = None,
     iab_laminar_c_star: float = 0.00476,
     spatial_coordinates: np.ndarray | None = None,
+    kinematic_viscosity: float = KINEMATIC_VISCOSITY,
 ) -> np.ndarray:
     r"""Compute the Vítkovský-modified Brunone IAB friction gradient.
 
@@ -1173,6 +1430,9 @@ def iab_friction_gradient(
     iab_laminar_c_star = _validate_iab_scalar(
         iab_laminar_c_star, "iab_laminar_c_star", allow_zero=False
     )
+    kinematic_viscosity = _validate_iab_scalar(
+        kinematic_viscosity, "kinematic_viscosity", allow_zero=False
+    )
 
     velocity = np.asarray(velocity, dtype=float)
     previous_velocity = np.asarray(previous_velocity, dtype=float)
@@ -1224,4 +1484,5 @@ def iab_friction_gradient(
         iab_k is not None,
         iab_laminar_c_star,
         iab_normalization == "momentum-source",
+        kinematic_viscosity,
     )

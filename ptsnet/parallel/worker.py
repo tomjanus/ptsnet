@@ -17,6 +17,7 @@ from ptsnet.simulation.constants import (
     G,
 )
 from ptsnet.simulation.friction import (
+    KINEMATIC_VISCOSITY,
     iab_friction_gradient,
     quasi_steady_damping_coefficient,
     quasi_steady_resistance,
@@ -49,6 +50,10 @@ class Worker:
         self.iab_normalization = kwargs.get('iab_normalization', 'friction-factor')
         self.iab_k = kwargs.get('iab_k')
         self.iab_laminar_c_star = kwargs.get('iab_laminar_c_star', 0.00476)
+        self.kinematic_viscosity = kwargs.get('kinematic_viscosity', KINEMATIC_VISCOSITY)
+        self.friction_factor_method = kwargs.get('friction_factor_method', 'epanet')
+        self.use_colebrook = self.friction_factor_method == 'colebrook'
+        self.iab_coefficient_method = kwargs.get('iab_coefficient_method', 'vardy_brown')
         self.friction_enabled = self.friction_model in ('quasi-steady', 'unsteady')
         self.mem_pool_points = None
         self.point_properties = None
@@ -451,6 +456,8 @@ class Worker:
                     self.point_properties.area,
                     self.point_properties.dx,
                     self.point_properties.relative_roughness,
+                    self.kinematic_viscosity,
+                    self.use_colebrook,
                 )
             friction_damping = quasi_steady_damping_coefficient(
                 Q0,
@@ -458,6 +465,8 @@ class Worker:
                 self.point_properties.area,
                 self.point_properties.dx,
                 self.point_properties.relative_roughness,
+                self.kinematic_viscosity,
+                self.use_colebrook,
             )
 
         friction_head = None
@@ -480,6 +489,7 @@ class Worker:
                 iab_k=self.iab_k,
                 iab_laminar_c_star=self.iab_laminar_c_star,
                 spatial_coordinates=self.point_properties.spatial_coordinate,
+                kinematic_viscosity=self.kinematic_viscosity,
             )
             # J_u is a head-loss gradient (m/m); integrate it along a
             # characteristic over a*dt to obtain a head increment (m).

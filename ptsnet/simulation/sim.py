@@ -11,6 +11,7 @@ from ptsnet.simulation.constants import COEFF_TOL, STEP_JOBS, INIT_JOBS, COMM_JO
 from ptsnet.epanet.util import EN
 from ptsnet.utils.data import define_curve, is_array
 from ptsnet.utils.io import run_shell, get_root_path
+from ptsnet.simulation.friction import FrictionDiagnostics, flatten_friction_config
 from ptsnet.simulation.init import Initializer
 from ptsnet.parallel.comm import CommManager
 from ptsnet.parallel.worker import Worker
@@ -29,6 +30,14 @@ FRICTION_MODELS = ('steady', 'quasi-steady', 'unsteady')
 
 
 class PTSNETSettings:
+    # Friction settings baked into initialised state at construction, and
+    # worker-cached IAB settings frozen once initialisation has begun.
+    # Mutating them afterwards would silently desynchronise settings,
+    # initialised pipe state, and the worker; persistence restore bypasses
+    # the freeze via _restore_friction_setting.
+    _FROZEN_ALWAYS = ('kinematic_viscosity', 'friction_factor_method', 'roughness_source', 'relative_roughness')
+    _FROZEN_AFTER_INIT = ('iab_normalization', 'iab_k', 'iab_laminar_c_star', 'iab_coefficient_method')
+
     simplified_settings = (
         'time_step',
         'duration',
@@ -47,7 +56,12 @@ class PTSNETSettings:
         'friction_model',
         'iab_normalization',
         'iab_k',
-        'iab_laminar_c_star')
+        'iab_laminar_c_star',
+        'kinematic_viscosity',
+        'friction_factor_method',
+        'roughness_source',
+        'relative_roughness',
+        'iab_coefficient_method')
 
     def __init__(self,
         time_step : float = 0.01,
@@ -68,6 +82,11 @@ class PTSNETSettings:
         iab_normalization: str = 'friction-factor',
         iab_k: float | None = None,
         iab_laminar_c_star: float = 0.00476,
+        kinematic_viscosity: float = 1.004e-6,
+        friction_factor_method: str = 'epanet',
+        roughness_source: str = 'calibrated',
+        relative_roughness: float | None = None,
+        iab_coefficient_method: str = 'vardy_brown',
         _super = None):
 
         self._super = _super
@@ -87,6 +106,13 @@ class PTSNETSettings:
         self.iab_normalization = iab_normalization
         self.iab_k = iab_k
         self.iab_laminar_c_star = iab_laminar_c_star
+        self.kinematic_viscosity = kinematic_viscosity
+        self.friction_factor_method = friction_factor_method
+        self.roughness_source = roughness_source
+        self.relative_roughness = relative_roughness
+        self.iab_coefficient_method = iab_coefficient_method
+        if self.iab_coefficient_method == 'constant' and self.iab_k is None:
+            raise ValueError("iab_coefficient_method='constant' requires iab_k to be set")
         # -----------------------------------------------------
         self.time_steps = int(round(duration/time_step))
         self.defined_wave_speeds = False
@@ -107,6 +133,20 @@ class PTSNETSettings:
 
     def __setattr__(self, name, value):
         normalized_value = value
+        if (
+            not self.__dict__.get('_restoring_friction')
+            and self.__dict__.get('_super') is not None
+            and name in self.__dict__
+            and value != self.__dict__[name]
+            and (
+                name in self._FROZEN_ALWAYS
+                or (name in self._FROZEN_AFTER_INIT and self.__dict__.get('is_initialized'))
+            )
+        ):
+            raise ValueError(
+                f"{name} is fixed when a simulation is constructed; "
+                "construct a new simulation to change it"
+            )
         if name == 'friction_model':
             if value not in FRICTION_MODELS:
                 raise ValueError(
@@ -130,7 +170,7 @@ class PTSNETSettings:
                 "iab_normalization must be 'friction-factor' or 'momentum-source', "
                 f"not {value!r}"
             )
-        elif name in ('iab_k', 'iab_laminar_c_star') and value is not None:
+        elif name in ('iab_k', 'iab_laminar_c_star', 'kinematic_viscosity', 'relative_roughness') and value is not None:
             if (
                 isinstance(value, (bool, np.bool_))
                 or not isinstance(value, (int, float, np.number))
@@ -141,14 +181,43 @@ class PTSNETSettings:
                 numeric_value = float(value)
             except (TypeError, ValueError, OverflowError) as error:
                 raise ValueError(f"{name} must be a finite real scalar") from error
+            non_negative = name in ('iab_k', 'relative_roughness')
             if not np.isfinite(numeric_value) or (
-                numeric_value < 0.0 if name == 'iab_k' else numeric_value <= 0.0
+                numeric_value < 0.0 if non_negative else numeric_value <= 0.0
             ):
-                qualifier = 'non-negative' if name == 'iab_k' else 'positive'
+                qualifier = 'non-negative' if non_negative else 'positive'
                 raise ValueError(f"{name} must be finite and {qualifier}")
             normalized_value = numeric_value
-        elif name == 'iab_laminar_c_star' and value is None:
-            raise ValueError("iab_laminar_c_star must be finite and positive")
+        elif name in ('iab_laminar_c_star', 'kinematic_viscosity') and value is None:
+            raise ValueError(f"{name} must be finite and positive")
+        elif name == 'friction_factor_method' and (
+            not isinstance(value, str)
+            or value not in ('epanet', 'colebrook')
+        ):
+            raise ValueError(
+                "friction_factor_method must be 'epanet' or 'colebrook', "
+                f"not {value!r}"
+            )
+        elif name == 'roughness_source' and (
+            not isinstance(value, str)
+            or value not in ('calibrated', 'input', 'smooth')
+        ):
+            raise ValueError(
+                "roughness_source must be 'calibrated', 'input', or 'smooth', "
+                f"not {value!r}"
+            )
+        elif name == 'iab_coefficient_method' and (
+            not isinstance(value, str)
+            or value not in ('vardy_brown', 'constant')
+        ):
+            raise ValueError(
+                "iab_coefficient_method must be 'vardy_brown' or 'constant', "
+                f"not {value!r}"
+            )
+        elif name == 'iab_coefficient_method' and value == 'constant' and 'iab_k' in self.__dict__ and self.__dict__['iab_k'] is None and 'settingsOK' in self.__dict__:
+            raise ValueError("iab_coefficient_method='constant' requires iab_k to be set")
+        elif name == 'iab_k' and value is None and self.__dict__.get('iab_coefficient_method') == 'constant' and 'settingsOK' in self.__dict__:
+            raise ValueError("iab_k can not be None when iab_coefficient_method='constant'")
         try:
             if self.__getattribute__(name) != normalized_value:
                 if name != 'settingsOK':
@@ -180,6 +249,14 @@ class PTSNETSettings:
                 f"not {value!r}"
             )
         object.__setattr__(self, 'friction_model', value)
+
+    def _restore_friction_setting(self, name, value):
+        """Restore a serialized frozen friction setting (still validated)."""
+        self.__dict__['_restoring_friction'] = True
+        try:
+            setattr(self, name, value)
+        finally:
+            self.__dict__.pop('_restoring_friction', None)
 
     def to_dict(self, simplified=False):
         l = {}
@@ -280,8 +357,8 @@ class PTSNETSimulation:
         'demand' : 'node',
     }
 
-    def __init__(self, workspace_name, inpfile = None, settings = {}, init_on = False):
-        self.init_parameters(workspace_name, inpfile, settings, init_on)
+    def __init__(self, workspace_name, inpfile = None, settings = {}, init_on = False, friction = None):
+        self.init_parameters(workspace_name, inpfile, settings, init_on, friction=friction)
         if self.settings.active_persistance: return
         self.init_wave_speeds()
         self.init_progress_bar()
@@ -345,7 +422,46 @@ class PTSNETSimulation:
     def time_step(self):
         return self.settings.time_step
 
-    def init_parameters(self, workspace_name, inpfile, settings, init_on):
+    @property
+    def friction(self):
+        """Resolved friction configuration and per-pipe initial diagnostics."""
+        s = self.settings
+        pipe_labels = ()
+        relative = input_rough = factors = None
+        try:
+            pipes = self.ss['pipe']
+            _labels = getattr(pipes, 'labels', None)
+            pipe_labels = tuple(_labels) if _labels is not None else ()
+            for name in ('relative_roughness', 'roughness', 'ffactor'):
+                try:
+                    values = np.array(getattr(pipes, name), dtype=float)
+                except Exception:
+                    values = None
+                if name == 'relative_roughness':
+                    relative = values
+                elif name == 'roughness':
+                    input_rough = values
+                else:
+                    factors = values
+        except Exception:
+            pass
+        return FrictionDiagnostics(
+            model=s.friction_model,
+            kinematic_viscosity=float(s.kinematic_viscosity),
+            friction_factor_method=s.friction_factor_method,
+            roughness_source=s.roughness_source,
+            relative_roughness_override=s.relative_roughness,
+            iab_coefficient_method=s.iab_coefficient_method,
+            iab_normalization=s.iab_normalization,
+            iab_k=s.iab_k,
+            iab_laminar_c_star=float(s.iab_laminar_c_star),
+            pipe_labels=pipe_labels,
+            relative_roughness=relative,
+            input_roughness=input_rough,
+            initial_friction_factor=factors,
+        )
+
+    def init_parameters(self, workspace_name, inpfile, settings, init_on, friction = None):
         if workspace_name == 'tmp': raise ValueError(f"The workspace name '{workspace_name}' cannot be used, it is reserved")
         self.inpfile = inpfile
         assert type(workspace_name) is str
@@ -353,6 +469,7 @@ class PTSNETSimulation:
         self.router = CommManager() # Initialize router
         self.workspaces_dir = create_workspaces_folder(root = self.router['main'].rank == 0)
         self.workspace_path = lambda x : os.path.join(self.workspaces_dir, x)
+        settings = flatten_friction_config(dict(settings), friction)
         self.settings = PTSNETSettings(**settings)
         self.init_on = init_on
         self.results = {}
@@ -384,6 +501,10 @@ class PTSNETSimulation:
             skip_compatibility_check = self.settings.skip_compatibility_check,
             warnings_on = self.settings.warnings_on,
             friction_model = self.settings.friction_model,
+            kinematic_viscosity = self.settings.kinematic_viscosity,
+            friction_factor_method = self.settings.friction_factor_method,
+            roughness_source = self.settings.roughness_source,
+            relative_roughness = self.settings.relative_roughness,
             _super = self)
         self.settings.defined_wave_speeds = self.initializer.set_wave_speeds(
             self.settings.default_wave_speed,
@@ -625,6 +746,9 @@ class PTSNETSimulation:
             iab_normalization = self.settings.iab_normalization,
             iab_k = self.settings.iab_k,
             iab_laminar_c_star = self.settings.iab_laminar_c_star,
+            kinematic_viscosity = self.settings.kinematic_viscosity,
+            friction_factor_method = self.settings.friction_factor_method,
+            iab_coefficient_method = self.settings.iab_coefficient_method,
             interior_point_variables = self.interior_point_variables)
 
         self.results = self.worker.results
@@ -922,9 +1046,12 @@ class PTSNETSimulation:
             wps = list_workspaces()
             self.storer = StorageManager(workspace_name, router = self.router)
             settings = self.storer.load_data('settings')
+            frozen_friction = PTSNETSettings._FROZEN_ALWAYS + PTSNETSettings._FROZEN_AFTER_INIT
             for i, j in settings.items():
                 if i == 'friction_model':
                     self.settings._restore_friction_model(j)
+                elif i in frozen_friction:
+                    self.settings._restore_friction_setting(i, j)
                 elif not i == 'settingsOK':
                     self.settings.__setattr__(i, j)
                 else:
@@ -940,6 +1067,10 @@ class PTSNETSimulation:
                 skip_compatibility_check = True,
                 warnings_on = self.settings.warnings_on,
                 friction_model = self.settings.friction_model,
+                kinematic_viscosity = self.settings.kinematic_viscosity,
+                friction_factor_method = self.settings.friction_factor_method,
+                roughness_source = self.settings.roughness_source,
+                relative_roughness = self.settings.relative_roughness,
                 _super = self)
 
             self.results = {}

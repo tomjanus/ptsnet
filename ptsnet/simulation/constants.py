@@ -64,6 +64,8 @@ PIPE_PROPERTIES = {
 FRICTION_PIPE_PROPERTIES = {
     'roughness' : float,
     'relative_roughness' : float,
+    'calibration_anchored' : bool,
+    'achieved_friction_factor' : float,
 }
 
 PUMP_PROPERTIES = {

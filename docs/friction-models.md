@@ -114,6 +114,15 @@ settings construction. The steady mode continues to use the fixed initial
 Darcy factor. Unsteady mode combines the quasi-steady Darcy resistance with
 the IAB source documented below.
 
+The static friction component — EPANET's initial Darcy factor `f0` from the
+initial hydraulic solve — is **not configurable in any mode**. Dynamic modes
+are extensions of that static state: their parameters affect only how the
+factor responds away from the initial state (and, for unsteady mode, the
+additional IAB source), never the static component itself. A parameter that
+does not apply to the selected model (any dynamic parameter for `"steady"`;
+any IAB parameter for `"quasi-steady"`) raises `ValueError` at construction
+instead of being silently ignored.
+
 ### Friction configuration objects
 
 As an alternative input syntax, pass a `FrictionConfig` (with an optional
@@ -129,7 +138,6 @@ sim = PTSNETSimulation(
     friction=FrictionConfig(
         model="unsteady",
         kinematic_viscosity=1.004e-6,
-        friction_factor_method="epanet",   # or "colebrook"
         iab=IABConfig(
             coefficient_method="vardy_brown",  # or "constant" (requires k)
             normalization="friction-factor",   # or "momentum-source"
@@ -145,20 +153,42 @@ construction; `PTSNETSettings` remains the single validated, serialised
 store. Precedence: a field set on the config object wins over an unset
 setting; if the same parameter is set in both places to *different*
 values, construction raises `ValueError`. Legacy flat `settings` keys
-(`friction_model`, `kinematic_viscosity`, `friction_factor_method`,
-`roughness_source`, `relative_roughness`, `iab_k`, `iab_normalization`,
-`iab_laminar_c_star`, `iab_coefficient_method`) remain fully supported.
+(`friction_model`, `kinematic_viscosity`, `iab_k`, `iab_normalization`,
+`iab_laminar_c_star`, `iab_coefficient_method`) remain supported.
 Config objects serialise with
 `FrictionConfig.to_dict()` / `FrictionConfig.from_dict()`.
 
+Applicability is enforced at construction on both paths: `steady` takes
+no friction configuration beyond model selection, and the IAB parameters
+apply only to `unsteady`. Supplying an inapplicable parameter — including
+a value equal to the default, when explicitly supplied — raises
+`ValueError`. (For the legacy path, `PTSNETSettings` distinguishes
+explicitly supplied keys from defaults internally; `iab_k=None` counts
+as unset.)
+
+**Breaking change / migration:** the settings keys
+`friction_factor_method`, `roughness_source`, and `relative_roughness`
+were
+removed. They purported to configure the static component, which is
+EPANET's and cannot be configured. Supplying any of them — in a config
+object, in `settings`, in `FrictionConfig.from_dict()` payloads, or in
+previously serialized settings loaded with `load()` — now raises an
+informative `ValueError` naming the removal. Delete those keys; there is
+no replacement, by design.
+
 Resolved friction state is inspectable after construction via
-`sim.friction`, a snapshot with the resolved model, kinematic viscosity,
-friction-factor method, roughness source/override, IAB parameters, and
-per-pipe copies of the calibrated relative roughness, input absolute
-roughness, and initial Darcy factor (the per-pipe arrays are `None` in
-steady mode, where those columns do not exist). Calibrated relative
-roughness is a loss-equivalent value that reproduces the initial steady
-factor under the selected correlation — not a measured material
+`sim.friction`, a snapshot with the resolved model and the parameters
+applicable to it (`kinematic_viscosity` is `None` in steady mode; the IAB
+fields are `None` unless the model is `unsteady`), plus per-pipe copies
+of the calibrated relative roughness, input absolute roughness, the
+initial (static) Darcy factor `f0` — reported in every mode, since it is
+the shared static component — and, in the dynamic modes, whether the
+calibration reproduced `f0` at the initial state
+(`calibration_anchored`) and the factor it actually achieves there
+(`achieved_initial_friction_factor`). The relative-roughness arrays are
+`None` in steady mode, where those columns do not exist. Calibrated
+relative roughness is a loss-equivalent value that reproduces the initial
+steady factor under the EPANET correlation — not a measured material
 property. Per-point friction time series are not currently stored.
 
 As a practical starting point:
@@ -242,27 +272,30 @@ additional inter-worker communication.
 
 ### Initial roughness and fallbacks
 
-PTSNet first obtains the initial factor from its existing steady hydraulic
-initialization. For nonzero initial flow above the laminar range, the code
-calibrates a dimensionless equivalent roughness to reproduce that factor with
-the selected EPANET factor equation when a solution exists. If it cannot be
-identified, the input Darcy–Weisbach roughness is retained when the INP uses
-Darcy–Weisbach and supplies roughness; otherwise smooth pipe
-(\(\epsilon/D=0\)) is assumed for subsequent changes in Reynolds regime.
-WNTR converts an INP's Darcy–Weisbach roughness to metres from EPANET's
-flow-unit convention; PTSNet forms relative roughness from that SI value.
-Calibration searches the EPANET correlations over \(0\le\epsilon/D\le1\);
-this is an implementation bound, not a physical limit on roughness.
-This hybrid calibration and local Reynolds update follows the documented
-quasi-steady friction approach in Bentley HAMMER (reference 4).
+PTSNet first obtains the initial factor \(f_0\) from its existing steady
+hydraulic initialization — the shared static component, identical in all
+three modes. For nonzero initial flow above the laminar range, the code
+always calibrates a dimensionless equivalent roughness \(\epsilon/D\) to
+reproduce \(f_0\) under the EPANET factor equation, at the initial Reynolds
+number computed with the configured \(\nu\). There is no roughness-source
+option and no \(\epsilon/D\) override: both would redefine the static
+component. WNTR converts an INP's Darcy–Weisbach roughness to metres from
+EPANET's flow-unit convention; that value is used only by the
+laminar/zero-flow fallback below. Calibration searches
+\(0\le\epsilon/D\le1\); this is an implementation bound, not a physical
+limit on roughness. This hybrid calibration and local Reynolds update
+follows the documented quasi-steady friction approach in Bentley HAMMER
+(reference 4).
 
 Roughness cannot be inferred from a laminar initial factor. In that case the
-same input-roughness / smooth-pipe fallback applies. For an initially
-zero-flow pipe, input Darcy roughness is used when available. Without it,
-PTSNet retains its existing fixed-factor fallback \(f=0.035\) for the initial
-steady condition and uses the smooth-pipe assumption when flow subsequently
-changes. The original initial factor is retained for the first MOC update;
-later updates use the pointwise local Reynolds number.
+input Darcy roughness (when the INP uses Darcy–Weisbach and supplies it) or
+smooth pipe (\(\epsilon/D=0\)) is assumed for subsequent changes in Reynolds
+regime. For an initially zero-flow pipe, input Darcy roughness is used when
+available. Without it, PTSNet retains its existing fixed-factor fallback
+\(f=0.035\) for the initial steady condition and uses the smooth-pipe
+assumption when flow subsequently changes. The original initial factor is
+retained for the first MOC update; later updates use the pointwise local
+Reynolds number.
 
 This is quasi-steady friction: it follows the instantaneous local flow and
 does not model transient wall shear, convolution history, or
@@ -271,29 +304,36 @@ implementation is a software comparison, not experimental validation.
 
 ### Quasi-steady parameters
 
-Four additional settings (also available on `FrictionConfig`) control this
-mode; all default to the behaviour documented above:
+One setting (also available on `FrictionConfig`) controls the dynamic
+component of this mode:
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `kinematic_viscosity` [m²/s] | 1.004e-6 | ν in \(Re=\|V\|D/\nu\), for roughness calibration, quasi-steady resistance and the IAB coefficient. Must be finite and positive. Note: EPANET's own steady-state solve uses the INP `Viscosity` option; PTSNet's ν governs the transient Reynolds numbers and calibration, so keep the two consistent when comparing initial factors. |
-| `friction_factor_method` | `"epanet"` | `"epanet"` is the regime structure above (Swamee–Jain turbulent branch). `"colebrook"` keeps the laminar and Dunlop-transition branches and replaces only the turbulent branch (Re ≥ 4000) with an iterative Colebrook–White solve; its roughness calibration then inverts Colebrook–White by bisection. |
-| `roughness_source` | `"calibrated"` | `"calibrated"` is the policy above. `"input"` uses the INP absolute roughness divided by diameter (0 where unavailable) with no inversion. `"smooth"` sets ε/D = 0. |
-| `relative_roughness` | `None` | Uniform dimensionless ε/D override for all pipes. When set, it takes precedence over `roughness_source`. This is a sensitivity-study device (one value for the whole network), not a per-pipe specification. |
 
 The 2000/4000 Reynolds boundaries and the Dunlop and Vardy–Brown constants
 are part of the named correlations above and are not exposed as parameters.
+The EPANET regime structure above (laminar \(64/Re\), Dunlop transition,
+Swamee–Jain turbulent) is the only friction-factor correlation; there is
+no method selection. The settings keys that previously selected a method,
+a roughness source, or a uniform ε/D override were removed (see the
+migration note under "Friction configuration objects").
 
-Calibration caveat: with the default `roughness_source="calibrated"`,
-changing ν or the friction-factor method re-inverts ε/D so the factor at
-the *initial* Reynolds number still reproduces f₀. If no non-negative ε/D
-can do so — for example when the smooth-pipe factor at the chosen ν already
-exceeds f₀ — calibration silently falls back to the input ε/D (or smooth
-pipe), and the factor at the initial state then differs from f₀ after the
-first step. The resolved ε/D is inspectable via `sim.friction`. The
-notebook `examples/tsnetplus_tnet0_friction_parameters.ipynb` demonstrates
-per-model parameter effects, including this fallback and the inertness of
-friction parameters in steady mode.
+Calibration anchoring: changing ν re-inverts ε/D so the factor at the
+*initial* Reynolds number still reproduces \(f_0\) — the static component
+is unchanged, and ν shapes only the response away from the initial state.
+If no \(\epsilon/D\in[0,1]\) can do so — for example when the smooth-pipe
+factor at the chosen ν already exceeds \(f_0\) — the closest attainable
+endpoint (0 or 1) is used, and the pipe is reported as not anchored:
+`sim.friction.calibration_anchored` is `False` there and
+`sim.friction.achieved_initial_friction_factor` records the factor
+actually achieved at the initial state. Laminar and zero-flow initial
+states are likewise reported as not anchored (roughness is not
+identifiable there; see "Initial roughness and fallbacks"). The notebook
+`examples/tsnetplus_tnet0_friction_parameters.ipynb` demonstrates the
+per-model parameter effects under this contract, including the anchoring
+diagnostics and the rejection of dynamically inapplicable parameters in
+steady mode.
 
 ## Corrected unsteady friction
 

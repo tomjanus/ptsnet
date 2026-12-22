@@ -19,10 +19,14 @@ implementation are used for the operation.
 
 The PTSNet notebook `tsnetplus_tnet0_friction_parameters.ipynb` runs the
 same valve closure separately under each friction model (steady,
-quasi-steady, unsteady) while varying that model's `FrictionConfig` /
-`IABConfig` parameters one at a time (supplied through the config objects),
-and summarises which parameters change the wave, which are inert by design
-in a given model, and the magnitudes involved. It supersedes the former
+quasi-steady, unsteady) while varying that model's dynamic-component
+`FrictionConfig` / `IABConfig` parameters one at a time (supplied through
+the config objects). Steady friction is EPANET's fixed initial factor and
+takes no friction parameters — the notebook shows the single steady
+baseline and demonstrates that supplying dynamic parameters for steady
+mode is rejected. For the dynamic modes it summarises which parameters
+change the wave and by how much, including the per-pipe calibration
+anchoring diagnostics (`sim.friction`). It supersedes the former
 `friction_sensitivity_tnet0.py` script.
 
 That notebook uses `tsnetplus_tnet0_long_highloss.inp`, a variant of the

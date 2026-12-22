@@ -374,6 +374,12 @@ def _run_metadata(
     iab_options: dict[str, Any],
     valve_schedule: dict[str, Any],
 ) -> dict[str, Any]:
+    if friction_model != "unsteady":
+        iab_options = {
+            "iab_normalization": None,
+            "iab_k": None,
+            "iab_laminar_c_star": None,
+        }
     effective_step_s = float(simulation.time_step)
     time_steps = int(simulation.settings.time_steps)
     time_values = np.asarray(simulation.time_stamps, dtype=float)
@@ -408,14 +414,14 @@ def _run_metadata(
             "friction_model": friction_model,
             "iab_normalization": iab_options["iab_normalization"],
             "iab_k": iab_options["iab_k"],
-            "iab_laminar_c_star": float(iab_options["iab_laminar_c_star"]),
+            "iab_laminar_c_star": (None if iab_options["iab_laminar_c_star"] is None else float(iab_options["iab_laminar_c_star"])),
             "observation_nodes": list(config.observation_nodes),
         },
         "effective": {
             "friction_model": friction_model,
             "iab_normalization": iab_options["iab_normalization"],
             "iab_k": iab_options["iab_k"],
-            "iab_laminar_c_star": float(iab_options["iab_laminar_c_star"]),
+            "iab_laminar_c_star": (None if iab_options["iab_laminar_c_star"] is None else float(iab_options["iab_laminar_c_star"])),
             "wave_speed_method": config.wave_speed_method,
             "time_step_s": effective_step_s,
             "time_steps": time_steps,
@@ -489,7 +495,9 @@ def run_case(
         "save_results": False,
         "parallel": False,
         "friction_model": friction_model,
-        **iab_options,
+        # IAB parameters apply to unsteady mode only; supplying them for
+        # steady/quasi-steady is rejected by PTSNet.
+        **(iab_options if friction_model == "unsteady" else {}),
     }
     started = time.perf_counter()
     simulation = PTSNETSimulation(

@@ -17,6 +17,25 @@ This is an adaptation for numerical sensitivity, not a byte-for-byte
 cross-solver reproduction: PTSNet's butterfly-valve curve and valve boundary
 implementation are used for the operation.
 
+The PTSNet notebook `tsnetplus_tnet0_friction_parameters.ipynb` runs the
+same valve closure separately under each friction model (steady,
+quasi-steady, unsteady) while varying that model's `FrictionConfig` /
+`IABConfig` parameters one at a time (supplied through the config objects),
+and summarises which parameters change the wave, which are inert by design
+in a given model, and the magnitudes involved. It supersedes the former
+`friction_sensitivity_tnet0.py` script.
+
+That notebook uses `tsnetplus_tnet0_long_highloss.inp`, a variant of the
+adapted case above with the same topology, demand, valve, wave speed and
+roughness, but with the pipes lengthened (1,200 → 2,400 m and 2,400 → 4,800 m)
+and narrowed (600 → 200 mm and 1,200 → 250 mm). The initial velocities rise
+from 0.18/0.04 m/s to 1.59/1.02 m/s (typical distribution-main range) and the
+initial steady friction loss from ≈0.06 m to ≈40 m, so friction-parameter
+effects and transient damping are observable; the longer reaches stretch
+wave travel times to 2 s and 4 s per pipe (24 s simulations). The original
+`tsnetplus_tnet0.inp` remains the case used by
+`tsnetplus_tnet0_friction_transient.ipynb` and the regression tests.
+
 **This is a synthetic numerical case, not an experimental benchmark.** The
 network has no measured transient data and must not be used to claim physical
 validation. The literature reservoir–pipe–valve case in Abdeldayem et al.

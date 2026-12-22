@@ -145,8 +145,10 @@ construction; `PTSNETSettings` remains the single validated, serialised
 store. Precedence: a field set on the config object wins over an unset
 setting; if the same parameter is set in both places to *different*
 values, construction raises `ValueError`. Legacy flat `settings` keys
-(`friction_model`, `iab_k`, `iab_normalization`, `iab_laminar_c_star`)
-remain fully supported. Config objects serialise with
+(`friction_model`, `kinematic_viscosity`, `friction_factor_method`,
+`roughness_source`, `relative_roughness`, `iab_k`, `iab_normalization`,
+`iab_laminar_c_star`, `iab_coefficient_method`) remain fully supported.
+Config objects serialise with
 `FrictionConfig.to_dict()` / `FrictionConfig.from_dict()`.
 
 Resolved friction state is inspectable after construction via
@@ -269,7 +271,7 @@ implementation is a software comparison, not experimental validation.
 
 ### Quasi-steady parameters
 
-Three additional settings (also available on `FrictionConfig`) control this
+Four additional settings (also available on `FrictionConfig`) control this
 mode; all default to the behaviour documented above:
 
 | Setting | Default | Meaning |
@@ -281,6 +283,17 @@ mode; all default to the behaviour documented above:
 
 The 2000/4000 Reynolds boundaries and the Dunlop and Vardy–Brown constants
 are part of the named correlations above and are not exposed as parameters.
+
+Calibration caveat: with the default `roughness_source="calibrated"`,
+changing ν or the friction-factor method re-inverts ε/D so the factor at
+the *initial* Reynolds number still reproduces f₀. If no non-negative ε/D
+can do so — for example when the smooth-pipe factor at the chosen ν already
+exceeds f₀ — calibration silently falls back to the input ε/D (or smooth
+pipe), and the factor at the initial state then differs from f₀ after the
+first step. The resolved ε/D is inspectable via `sim.friction`. The
+notebook `examples/tsnetplus_tnet0_friction_parameters.ipynb` demonstrates
+per-model parameter effects, including this fallback and the inertness of
+friction parameters in steady mode.
 
 ## Corrected unsteady friction
 

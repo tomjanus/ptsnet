@@ -219,7 +219,9 @@ def _run_tnet0(tmp_path, monkeypatch, name, *, settings_extra=None, friction=Non
     monkeypatch.chdir(tmp_path)
     settings = {
         "time_step": 0.01,
-        "duration": 0.5,
+        # 5 s: the valve wave needs ~2.5 s to reach the pipe-1 midpoint
+        # observation site, so a shorter run would only compare noise.
+        "duration": 5.0,
         "default_wave_speed": 1200.0,
         "wave_speed_method": "user",
         "warnings_on": False,
@@ -352,18 +354,63 @@ def test_quasi_steady_viscosity_and_roughness_propagate(tmp_path, monkeypatch):
     assert np.max(np.abs(override - baseline)) > 0
 
 
-def test_sensitivity_example_smoke(tmp_path):
-    import subprocess
-    import sys
+def test_config_object_nondefault_fields_match_legacy_settings(tmp_path, monkeypatch):
+    """Non-default FrictionConfig fields must flatten to the legacy keys."""
+    from ptsnet.simulation.friction import FrictionConfig, IABConfig
 
-    script = Path(__file__).resolve().parents[1] / "examples" / "friction_sensitivity_tnet0.py"
-    result = subprocess.run(
-        [sys.executable, str(script), "--smoke"],
-        capture_output=True, text=True, cwd=tmp_path, timeout=600,
+    legacy_qs, diag_legacy = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-legacy-qs",
+        settings_extra={
+            "friction_model": "quasi-steady",
+            "roughness_source": "input",
+            "kinematic_viscosity": 2.008e-6,
+        },
     )
-    assert result.returncode == 0, result.stderr
-    assert "baseline" in result.stdout
-    assert "constant_k_0.015" in result.stdout
+    configured_qs, diag_config = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-object-qs",
+        friction=FrictionConfig(
+            model="quasi-steady",
+            roughness_source="input",
+            kinematic_viscosity=2.008e-6,
+        ),
+    )
+    np.testing.assert_allclose(configured_qs, legacy_qs, rtol=0, atol=0)
+    # roughness_source="input": per-pipe eps/D is the INP eps/D (2e-5 m / D).
+    np.testing.assert_allclose(
+        diag_config.relative_roughness, [2e-5 / 0.6, 2e-5 / 1.2]
+    )
+    assert diag_config.roughness_source == diag_legacy.roughness_source == "input"
+
+    legacy_un, _ = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-legacy-un",
+        settings_extra={
+            "friction_model": "unsteady",
+            "iab_coefficient_method": "constant",
+            "iab_k": 0.015,
+            "iab_normalization": "momentum-source",
+        },
+    )
+    configured_un, diag_un = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-object-un",
+        friction=FrictionConfig(
+            model="unsteady",
+            iab=IABConfig(
+                coefficient_method="constant",
+                k=0.015,
+                normalization="momentum-source",
+            ),
+        ),
+    )
+    np.testing.assert_allclose(configured_un, legacy_un, rtol=0, atol=0)
+    assert diag_un.iab_k == pytest.approx(0.015)
+    assert diag_un.iab_normalization == "momentum-source"
+    # The configured constant-k/momentum-source case must actually differ
+    # from the default unsteady transient (wave has reached the site by 5 s).
+    default_un, _ = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-default-un",
+        settings_extra={"friction_model": "unsteady"},
+    )
+    assert np.max(np.abs(configured_un - default_un)) > 0.1
 
 
 def test_roughness_source_and_override_reach_initialisation(tmp_path, monkeypatch):

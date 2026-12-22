@@ -1,6 +1,13 @@
-"""Tests for the friction configuration API (config objects + settings keys)."""
+"""Tests for the friction configuration API (config objects + settings keys).
 
-import math
+Contract under test: the static friction component is EPANET's initial
+Darcy factor and is not configurable. Only dynamic-component parameters
+exist: ``kinematic_viscosity`` (quasi-steady/unsteady) and the IAB
+parameters (unsteady only). Supplying a parameter that does not apply to
+the selected model raises ``ValueError``; removed settings keys raise an
+informative migration error on every entry path.
+"""
+
 from pathlib import Path
 
 import numpy as np
@@ -8,22 +15,7 @@ import pytest
 
 NETWORK_PATH = Path(__file__).resolve().parents[1] / "examples" / "tsnetplus_tnet0.inp"
 
-
-def _colebrook_independent(reynolds, relative_roughness):
-    """Independent Colebrook-White solve by bisection on f (test oracle)."""
-    def residual(f):
-        return 1.0 / math.sqrt(f) + 2.0 * math.log10(
-            relative_roughness / 3.7 + 2.51 / (reynolds * math.sqrt(f))
-        )
-
-    lo, hi = 1e-8, 0.5
-    for _ in range(200):
-        mid = 0.5 * (lo + hi)
-        if residual(mid) > 0:
-            lo = mid
-        else:
-            hi = mid
-    return 0.5 * (lo + hi)
+REMOVED_KEYS = ("friction_factor_method", "roughness_source", "relative_roughness")
 
 
 # -- Configuration objects -------------------------------------------------
@@ -37,12 +29,11 @@ def test_config_defaults_defer_to_settings():
     settings = PTSNETSettings()
     assert settings.friction_model == "steady"
     assert settings.kinematic_viscosity == pytest.approx(1.004e-6)
-    assert settings.friction_factor_method == "epanet"
-    assert settings.roughness_source == "calibrated"
-    assert settings.relative_roughness is None
     assert settings.iab_coefficient_method == "vardy_brown"
     assert settings.iab_normalization == "friction-factor"
     assert settings.iab_laminar_c_star == pytest.approx(0.00476)
+    for key in REMOVED_KEYS:
+        assert not hasattr(settings, key)
 
 
 def test_config_to_dict_from_dict_roundtrip():
@@ -51,8 +42,6 @@ def test_config_to_dict_from_dict_roundtrip():
     config = FrictionConfig(
         model="unsteady",
         kinematic_viscosity=2.0e-6,
-        friction_factor_method="colebrook",
-        roughness_source="input",
         iab=IABConfig(coefficient_method="constant", k=0.015, laminar_c_star=0.000476),
     )
     assert FrictionConfig.from_dict(config.to_dict()) == config
@@ -63,11 +52,8 @@ def test_config_to_dict_from_dict_roundtrip():
     "make",
     [
         lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(model="turbulent"),
-        lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(kinematic_viscosity=0.0),
-        lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(kinematic_viscosity=-1e-6),
-        lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(friction_factor_method="haaland"),
-        lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(roughness_source="guess"),
-        lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(relative_roughness=-0.1),
+        lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(model="unsteady", kinematic_viscosity=0.0),
+        lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(model="unsteady", kinematic_viscosity=-1e-6),
         lambda: __import__("ptsnet.simulation.friction", fromlist=["IABConfig"]).IABConfig(normalization="other"),
         lambda: __import__("ptsnet.simulation.friction", fromlist=["IABConfig"]).IABConfig(k=-1.0),
         lambda: __import__("ptsnet.simulation.friction", fromlist=["IABConfig"]).IABConfig(laminar_c_star=0.0),
@@ -75,6 +61,33 @@ def test_config_to_dict_from_dict_roundtrip():
 )
 def test_config_invalid_values_rejected(make):
     with pytest.raises(ValueError):
+        make()
+
+
+@pytest.mark.parametrize("key,value", [
+    ("friction_factor_method", "epanet"),
+    ("roughness_source", "calibrated"),
+    ("relative_roughness", 0.001),
+])
+def test_config_removed_keys_rejected(key, value):
+    from ptsnet.simulation.friction import FrictionConfig
+
+    with pytest.raises(ValueError, match="was removed"):
+        FrictionConfig(model="quasi-steady", **{key: value})
+    with pytest.raises(ValueError, match="was removed"):
+        FrictionConfig.from_dict({"model": "quasi-steady", key: value})
+
+
+@pytest.mark.parametrize("make", [
+    # Dynamic parameters supplied for steady mode (config-object path).
+    lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(model="steady", kinematic_viscosity=1.004e-6),
+    lambda: __import__("ptsnet.simulation.friction", fromlist=["FrictionConfig"]).FrictionConfig(model="steady", kinematic_viscosity=2.0e-6),
+    lambda: __import__("ptsnet.simulation.friction", fromlist=["IABConfig"]).FrictionConfig(model="steady", iab=__import__("ptsnet.simulation.friction", fromlist=["IABConfig"]).IABConfig(k=0.01)),
+    # IAB parameters supplied for quasi-steady mode.
+    lambda: __import__("ptsnet.simulation.friction", fromlist=["IABConfig"]).FrictionConfig(model="quasi-steady", iab=__import__("ptsnet.simulation.friction", fromlist=["IABConfig"]).IABConfig(normalization="momentum-source")),
+])
+def test_config_inapplicable_parameters_rejected(make):
+    with pytest.raises(ValueError, match="not applicable|only applicable"):
         make()
 
 
@@ -98,16 +111,36 @@ def test_flatten_precedence_and_conflict():
     assert original == {"duration": 5.0}
 
 
+def test_flatten_rejects_split_inapplicable_combinations():
+    from ptsnet.simulation.friction import FrictionConfig, flatten_friction_config
+
+    # Model in legacy settings, dynamic parameter in the config object.
+    with pytest.raises(ValueError, match="not applicable"):
+        flatten_friction_config(
+            {"friction_model": "steady"}, FrictionConfig(kinematic_viscosity=2.0e-6)
+        )
+    # Legacy-only combination.
+    with pytest.raises(ValueError, match="not applicable"):
+        flatten_friction_config({"kinematic_viscosity": 2.0e-6}, None)
+    # Removed keys arriving through the legacy mapping.
+    with pytest.raises(ValueError, match="was removed"):
+        flatten_friction_config(
+            {"friction_model": "quasi-steady", "roughness_source": "input"}, None
+        )
+    # Applicable combination passes.
+    merged = flatten_friction_config(
+        {"friction_model": "quasi-steady"}, FrictionConfig(kinematic_viscosity=2.0e-6)
+    )
+    assert merged["kinematic_viscosity"] == pytest.approx(2.0e-6)
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"kinematic_viscosity": 0.0},
-        {"kinematic_viscosity": None},
-        {"friction_factor_method": "haaland"},
-        {"roughness_source": "guess"},
-        {"relative_roughness": -1.0},
-        {"iab_coefficient_method": "constant"},  # no iab_k
-        {"iab_coefficient_method": "custom"},
+        {"friction_model": "unsteady", "kinematic_viscosity": 0.0},
+        {"friction_model": "unsteady", "kinematic_viscosity": None},
+        {"friction_model": "unsteady", "iab_coefficient_method": "constant"},  # no iab_k
+        {"friction_model": "unsteady", "iab_coefficient_method": "custom"},
     ],
 )
 def test_settings_invalid_new_keys_rejected(kwargs):
@@ -117,13 +150,49 @@ def test_settings_invalid_new_keys_rejected(kwargs):
         PTSNETSettings(**kwargs)
 
 
+@pytest.mark.parametrize("kwargs", [
+    {"friction_factor_method": "epanet"},
+    {"roughness_source": "calibrated"},
+    {"relative_roughness": 0.001},
+    {"friction_model": "quasi-steady", "relative_roughness": None},
+])
+def test_settings_removed_keys_rejected(kwargs):
+    from ptsnet.simulation.sim import PTSNETSettings
+
+    with pytest.raises(ValueError, match="was removed"):
+        PTSNETSettings(**kwargs)
+
+
+@pytest.mark.parametrize("kwargs", [
+    # Steady takes no dynamic configuration, even values equal to defaults.
+    {"kinematic_viscosity": 1.004e-6},
+    {"kinematic_viscosity": 2.0e-6},
+    {"iab_k": 0.01},
+    {"iab_normalization": "friction-factor"},
+    {"iab_laminar_c_star": 0.00476},
+    {"iab_coefficient_method": "vardy_brown"},
+    # IAB parameters are unsteady-only.
+    {"friction_model": "quasi-steady", "iab_k": 0.01},
+    {"friction_model": "quasi-steady", "iab_normalization": "momentum-source"},
+    {"friction_model": "quasi-steady", "iab_laminar_c_star": 0.000476},
+    {"friction_model": "quasi-steady", "iab_coefficient_method": "constant", "iab_k": 0.01},
+])
+def test_settings_inapplicable_parameters_rejected(kwargs):
+    from ptsnet.simulation.sim import PTSNETSettings
+
+    with pytest.raises(ValueError, match="not applicable|only applicable"):
+        PTSNETSettings(**kwargs)
+
+
 def test_settings_constant_method_accepts_legacy_iab_k():
     from ptsnet.simulation.sim import PTSNETSettings
 
-    settings = PTSNETSettings(iab_coefficient_method="constant", iab_k=0.015)
+    settings = PTSNETSettings(
+        friction_model="unsteady", iab_coefficient_method="constant", iab_k=0.015
+    )
     assert settings.iab_k == pytest.approx(0.015)
     # Legacy iab_k alone keeps working (effective constant-k precedence).
-    legacy = PTSNETSettings(iab_k=0.0)
+    legacy = PTSNETSettings(friction_model="unsteady", iab_k=0.0)
     assert legacy.iab_k == 0.0
 
 
@@ -133,48 +202,47 @@ def test_new_keys_serialise_in_simplified_settings():
     settings = PTSNETSettings(
         friction_model="unsteady",
         kinematic_viscosity=2.0e-6,
-        friction_factor_method="colebrook",
-        roughness_source="smooth",
-        relative_roughness=0.002,
         iab_coefficient_method="constant",
         iab_k=0.01,
     )
     simplified = settings.to_dict(simplified=True)
-    for key in (
-        "kinematic_viscosity", "friction_factor_method", "roughness_source",
-        "relative_roughness", "iab_coefficient_method",
-    ):
+    for key in ("kinematic_viscosity", "iab_coefficient_method"):
         assert key in simplified
+    for key in REMOVED_KEYS:
+        assert key not in simplified
     assert simplified["kinematic_viscosity"] == pytest.approx(2.0e-6)
+
+
+def test_removed_key_attribute_assignment_rejected():
+    from ptsnet.simulation.sim import PTSNETSettings
+
+    settings = PTSNETSettings(friction_model="quasi-steady")
+    for key, value in (
+        ("friction_factor_method", "epanet"),
+        ("roughness_source", "input"),
+        ("relative_roughness", 0.001),
+    ):
+        with pytest.raises(ValueError, match="was removed"):
+            setattr(settings, key, value)
 
 
 # -- Numerical kernels ------------------------------------------------------
 
-def test_colebrook_matches_independent_solve():
-    from ptsnet.simulation.friction import darcy_friction_factor
-
-    for reynolds, roughness in [(4000.0, 0.0), (1.0e5, 0.001), (1.0e6, 0.01), (2.0e4, 0.0002)]:
-        assert darcy_friction_factor(reynolds, roughness, method="colebrook") == pytest.approx(
-            _colebrook_independent(reynolds, roughness), rel=1e-10
-        )
-    with pytest.raises(ValueError):
-        darcy_friction_factor(1.0e5, 0.001, method="haaland")
-
-
-def test_epanet_method_is_default_and_unchanged():
+def test_epanet_correlation_is_the_only_method():
     from ptsnet.simulation.friction import darcy_friction_factor
 
     assert darcy_friction_factor(1.0e5, 0.001) == pytest.approx(0.02234241216395183, rel=2e-13)
-    assert darcy_friction_factor(1.0e5, 0.001) == darcy_friction_factor(1.0e5, 0.001, method="epanet")
+    with pytest.raises(TypeError):
+        darcy_friction_factor(1.0e5, 0.001, method="epanet")
 
 
-def test_colebrook_calibration_roundtrip():
+def test_calibration_roundtrip_epanet():
     from ptsnet.simulation.friction import calibrate_relative_roughness, darcy_friction_factor
 
-    factor = darcy_friction_factor(1.0e5, 0.001, method="colebrook")
-    assert calibrate_relative_roughness(
-        factor, 1.0e5, 0.5, None, friction_factor_method="colebrook"
-    ) == pytest.approx(0.001, rel=1e-9)
+    factor = darcy_friction_factor(1.0e5, 0.001)
+    assert calibrate_relative_roughness(factor, 1.0e5, 0.5, None) == pytest.approx(0.001, rel=1e-9)
+    with pytest.raises(TypeError):
+        calibrate_relative_roughness(factor, 1.0e5, 0.5, None, friction_factor_method="epanet")
 
 
 def test_kinematic_viscosity_reaches_quasi_steady_kernel():
@@ -219,7 +287,9 @@ def _run_tnet0(tmp_path, monkeypatch, name, *, settings_extra=None, friction=Non
     monkeypatch.chdir(tmp_path)
     settings = {
         "time_step": 0.01,
-        "duration": 0.5,
+        # 5 s: the valve wave needs ~2.5 s to reach the pipe-1 midpoint
+        # observation site, so a shorter run would only compare noise.
+        "duration": 5.0,
         "default_wave_speed": 1200.0,
         "wave_speed_method": "user",
         "warnings_on": False,
@@ -265,7 +335,9 @@ def test_config_object_matches_legacy_settings_on_tnet0(tmp_path, monkeypatch):
     assert np.all(np.isfinite(diag_config.relative_roughness))
 
 
-def test_viscosity_changes_unsteady_but_not_steady_tnet0(tmp_path, monkeypatch):
+def test_viscosity_changes_unsteady_but_steady_rejects_it(tmp_path, monkeypatch):
+    from ptsnet.simulation.friction import FrictionConfig
+
     default_unsteady, _ = _run_tnet0(
         tmp_path, monkeypatch, "nu-default", settings_extra={"friction_model": "unsteady"}
     )
@@ -276,27 +348,29 @@ def test_viscosity_changes_unsteady_but_not_steady_tnet0(tmp_path, monkeypatch):
     assert diag.kinematic_viscosity == pytest.approx(2.008e-6)
     assert np.max(np.abs(viscous_unsteady - default_unsteady)) > 0
 
-    steady_default, _ = _run_tnet0(tmp_path, monkeypatch, "nu-steady-default")
-    steady_viscous, diag_steady = _run_tnet0(
-        tmp_path, monkeypatch, "nu-steady-double",
-        settings_extra={"kinematic_viscosity": 2.008e-6},
-    )
-    np.testing.assert_allclose(steady_viscous, steady_default, rtol=0, atol=0)
+    # Steady takes no dynamic configuration: both input paths reject it.
+    with pytest.raises(ValueError, match="not applicable"):
+        _run_tnet0(
+            tmp_path, monkeypatch, "nu-steady-legacy",
+            settings_extra={"kinematic_viscosity": 2.008e-6},
+        )
+    with pytest.raises(ValueError, match="not applicable"):
+        _run_tnet0(
+            tmp_path, monkeypatch, "nu-steady-config",
+            friction=FrictionConfig(model="steady", kinematic_viscosity=2.008e-6),
+        )
+
+    # The steady snapshot honestly reports EPANET's factor and no active
+    # dynamic parameters.
+    _, diag_steady = _run_tnet0(tmp_path, monkeypatch, "steady-diag")
     assert diag_steady.model == "steady"
+    assert diag_steady.kinematic_viscosity is None
+    assert diag_steady.iab_k is None
+    assert diag_steady.iab_normalization is None
     assert diag_steady.relative_roughness is None
-
-
-def test_colebrook_changes_quasi_steady_tnet0(tmp_path, monkeypatch):
-    epanet, _ = _run_tnet0(
-        tmp_path, monkeypatch, "qs-epanet", settings_extra={"friction_model": "quasi-steady"}
-    )
-    colebrook, diag = _run_tnet0(
-        tmp_path, monkeypatch, "qs-colebrook",
-        settings_extra={"friction_model": "quasi-steady", "friction_factor_method": "colebrook"},
-    )
-    assert diag.friction_factor_method == "colebrook"
-    assert np.all(np.isfinite(colebrook))
-    assert np.max(np.abs(colebrook - epanet)) > 0
+    assert diag_steady.calibration_anchored is None
+    assert diag_steady.initial_friction_factor is not None
+    assert np.all(np.isfinite(diag_steady.initial_friction_factor))
 
 
 def test_friction_settings_frozen_after_construction(tmp_path, monkeypatch):
@@ -315,8 +389,9 @@ def test_friction_settings_frozen_after_construction(tmp_path, monkeypatch):
     # Baked into initialised pipe state at construction: frozen immediately.
     with pytest.raises(ValueError, match="fixed when a simulation is constructed"):
         sim.settings.kinematic_viscosity = 2.008e-6
-    with pytest.raises(ValueError, match="fixed when a simulation is constructed"):
-        sim.settings.friction_factor_method = "colebrook"
+    # Removed settings cannot be assigned at all.
+    with pytest.raises(ValueError, match="was removed"):
+        sim.settings.friction_factor_method = "epanet"
     # Worker-cached IAB settings freeze once initialisation has begun.
     sim.settings.iab_k = 0.01  # still allowed before initialisation
     sim.settings.is_initialized = True
@@ -329,59 +404,129 @@ def test_friction_settings_frozen_after_construction(tmp_path, monkeypatch):
         sim.settings._restore_friction_setting("kinematic_viscosity", -1.0)
 
 
-def test_quasi_steady_viscosity_and_roughness_propagate(tmp_path, monkeypatch):
-    baseline, _ = _run_tnet0(
+def test_load_rejects_serialized_removed_settings(tmp_path, monkeypatch):
+    from ptsnet.simulation import sim as sim_module
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    monkeypatch.chdir(tmp_path)
+    sim = PTSNETSimulation(
+        workspace_name="load-removed-test",
+        inpfile=str(NETWORK_PATH),
+        settings={
+            "time_step": 0.01, "duration": 0.5, "default_wave_speed": 1200.0,
+            "wave_speed_method": "user", "save_results": False,
+        },
+    )
+
+    class FakeStorage:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def load_data(self, name):
+            return {"friction_model": "steady", "friction_factor_method": "epanet"}
+
+    monkeypatch.setattr(sim_module, "StorageManager", FakeStorage)
+    with pytest.raises(ValueError, match="was removed"):
+        sim.load("load-removed-test")
+
+
+def test_quasi_steady_viscosity_propagates_and_stays_anchored(tmp_path, monkeypatch):
+    baseline, diag_base = _run_tnet0(
         tmp_path, monkeypatch, "qs-base", settings_extra={"friction_model": "quasi-steady"}
     )
-    viscous, _ = _run_tnet0(
+    # Default calibration reproduces EPANET's f0 at the initial state.
+    assert np.all(diag_base.calibration_anchored)
+    np.testing.assert_allclose(
+        diag_base.achieved_initial_friction_factor,
+        diag_base.initial_friction_factor,
+        rtol=1e-6, atol=0.0,
+    )
+
+    viscous, diag_viscous = _run_tnet0(
         tmp_path, monkeypatch, "qs-viscous",
         settings_extra={"friction_model": "quasi-steady", "kinematic_viscosity": 2.008e-6},
     )
     assert np.max(np.abs(viscous - baseline)) > 0
-
-    smooth, _ = _run_tnet0(
-        tmp_path, monkeypatch, "qs-smooth",
-        settings_extra={"friction_model": "quasi-steady", "roughness_source": "smooth"},
+    # Anchoring is reported per pipe: admissible pipes reproduce f0 exactly;
+    # inadmissible ones are exposed, with the achieved factor recorded.
+    assert diag_viscous.calibration_anchored is not None
+    assert diag_viscous.achieved_initial_friction_factor is not None
+    anchored = diag_viscous.calibration_anchored
+    np.testing.assert_allclose(
+        diag_viscous.achieved_initial_friction_factor[anchored],
+        diag_viscous.initial_friction_factor[anchored],
+        rtol=1e-6, atol=0.0,
     )
-    assert np.max(np.abs(smooth - baseline)) > 0
 
-    override, _ = _run_tnet0(
-        tmp_path, monkeypatch, "qs-override",
-        settings_extra={"friction_model": "quasi-steady", "relative_roughness": 0.005},
+    # Half viscosity stays admissible on this case: anchored and different.
+    half, diag_half = _run_tnet0(
+        tmp_path, monkeypatch, "qs-half-viscous",
+        settings_extra={"friction_model": "quasi-steady", "kinematic_viscosity": 0.502e-6},
     )
-    assert np.max(np.abs(override - baseline)) > 0
+    assert np.max(np.abs(half - baseline)) > 0
+    assert np.all(diag_half.calibration_anchored)
 
 
-def test_sensitivity_example_smoke(tmp_path):
-    import subprocess
-    import sys
+def test_config_object_nondefault_fields_match_legacy_settings(tmp_path, monkeypatch):
+    """Non-default FrictionConfig fields must flatten to the legacy keys."""
+    from ptsnet.simulation.friction import FrictionConfig, IABConfig
 
-    script = Path(__file__).resolve().parents[1] / "examples" / "friction_sensitivity_tnet0.py"
-    result = subprocess.run(
-        [sys.executable, str(script), "--smoke"],
-        capture_output=True, text=True, cwd=tmp_path, timeout=600,
+    legacy_qs, diag_legacy = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-legacy-qs",
+        settings_extra={
+            "friction_model": "quasi-steady",
+            "kinematic_viscosity": 2.008e-6,
+        },
     )
-    assert result.returncode == 0, result.stderr
-    assert "baseline" in result.stdout
-    assert "constant_k_0.015" in result.stdout
-
-
-def test_roughness_source_and_override_reach_initialisation(tmp_path, monkeypatch):
-    _, smooth = _run_tnet0(
-        tmp_path, monkeypatch, "rough-smooth",
-        settings_extra={"friction_model": "quasi-steady", "roughness_source": "smooth"},
-        run=False,
+    configured_qs, diag_config = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-object-qs",
+        friction=FrictionConfig(
+            model="quasi-steady",
+            kinematic_viscosity=2.008e-6,
+        ),
     )
-    np.testing.assert_allclose(smooth.relative_roughness, 0.0)
-
-    _, override = _run_tnet0(
-        tmp_path, monkeypatch, "rough-override",
-        settings_extra={"friction_model": "quasi-steady", "relative_roughness": 0.002},
-        run=False,
+    np.testing.assert_allclose(configured_qs, legacy_qs, rtol=0, atol=0)
+    np.testing.assert_allclose(
+        diag_config.relative_roughness, diag_legacy.relative_roughness
     )
-    np.testing.assert_allclose(override.relative_roughness, 0.002)
-    assert override.relative_roughness_override == pytest.approx(0.002)
+    assert diag_config.kinematic_viscosity == pytest.approx(2.008e-6)
+    # Quasi-steady snapshots report no active IAB parameters.
+    assert diag_config.iab_k is None
+    assert diag_config.iab_laminar_c_star is None
 
+    legacy_un, _ = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-legacy-un",
+        settings_extra={
+            "friction_model": "unsteady",
+            "iab_coefficient_method": "constant",
+            "iab_k": 0.015,
+            "iab_normalization": "momentum-source",
+        },
+    )
+    configured_un, diag_un = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-object-un",
+        friction=FrictionConfig(
+            model="unsteady",
+            iab=IABConfig(
+                coefficient_method="constant",
+                k=0.015,
+                normalization="momentum-source",
+            ),
+        ),
+    )
+    np.testing.assert_allclose(configured_un, legacy_un, rtol=0, atol=0)
+    assert diag_un.iab_k == pytest.approx(0.015)
+    assert diag_un.iab_normalization == "momentum-source"
+    # The configured constant-k/momentum-source case must actually differ
+    # from the default unsteady transient (wave has reached the site by 5 s).
+    default_un, _ = _run_tnet0(
+        tmp_path, monkeypatch, "cfg-default-un",
+        settings_extra={"friction_model": "unsteady"},
+    )
+    assert np.max(np.abs(configured_un - default_un)) > 0.1
+
+
+def test_calibrated_relative_roughness_reaches_initialisation(tmp_path, monkeypatch):
     _, calibrated = _run_tnet0(
         tmp_path, monkeypatch, "rough-calibrated",
         settings_extra={"friction_model": "quasi-steady"},
@@ -390,3 +535,179 @@ def test_roughness_source_and_override_reach_initialisation(tmp_path, monkeypatc
     assert np.any(calibrated.relative_roughness > 0.0)
     assert calibrated.initial_friction_factor is not None
     assert len(calibrated.pipe_labels) == len(calibrated.relative_roughness)
+    assert np.all(calibrated.calibration_anchored)
+    np.testing.assert_allclose(
+        calibrated.achieved_initial_friction_factor,
+        calibrated.initial_friction_factor,
+        rtol=1e-6, atol=0.0,
+    )
+
+
+@pytest.mark.parametrize("key,value", [
+    ("friction_factor_method", "epanet"),
+    ("roughness_source", "smooth"),
+    ("relative_roughness", 0.005),
+])
+def test_removed_settings_rejected_at_simulation_construction(tmp_path, monkeypatch, key, value):
+    with pytest.raises(ValueError, match="was removed"):
+        _run_tnet0(
+            tmp_path, monkeypatch, f"removed-{key}",
+            settings_extra={"friction_model": "quasi-steady", key: value},
+            run=False,
+        )
+
+
+# -- Default preservation against pre-change reference histories -----------
+#
+# SHA-256 of the node-head history bytes for the original Tnet0 case
+# (duration 2.0 s, dt 0.01 s, wave speed 1200 m/s "user", no valve action),
+# recorded on the base revision before the simplification. The simplified
+# API must reproduce default steady/quasi-steady/unsteady results
+# bit-for-bit; config-vs-legacy comparisons alone cannot detect a joint
+# regression of both paths.
+
+_REFERENCE_HEAD_SHA256 = {
+    "steady": "4fb403c406dab3e15ba11afe79e367bf4c31634328af911c3d056243862330ae",
+    "quasi-steady": "e4365bd8f24d4a224ed65c9a373018c469687388eedd7d04ddada888ae13e3a3",
+    "unsteady": "dac87ef5d57a99e7b44dbc05810f8af6bea2db2c6e8795a3c1a762b0f3235f18",
+}
+
+
+def test_default_histories_match_pre_change_reference(tmp_path, monkeypatch):
+    import hashlib
+
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    monkeypatch.chdir(tmp_path)
+    for model, expected in _REFERENCE_HEAD_SHA256.items():
+        sim = PTSNETSimulation(
+            workspace_name=f"ref-{model}",
+            inpfile=str(NETWORK_PATH),
+            settings={
+                "friction_model": model,
+                "duration": 2.0,
+                "time_step": 0.01,
+                "show_progress": False,
+                "save_results": False,
+                "default_wave_speed": 1200,
+                "wave_speed_method": "user",
+            },
+        )
+        sim.run()
+        digest = hashlib.sha256(np.asarray(sim["node"].head).tobytes()).hexdigest()
+        assert digest == expected, model
+
+
+def test_post_construction_inapplicable_assignments_rejected():
+    from ptsnet.simulation.sim import PTSNETSettings
+
+    steady = PTSNETSettings()
+    with pytest.raises(ValueError, match="not applicable"):
+        steady.kinematic_viscosity = 2.0e-6
+    with pytest.raises(ValueError, match="not applicable"):
+        steady.iab_k = 0.01
+
+    quasi = PTSNETSettings(friction_model="quasi-steady")
+    with pytest.raises(ValueError, match="only applicable"):
+        quasi.iab_k = 0.01
+    quasi.kinematic_viscosity = 2.0e-6  # applicable: allowed
+    with pytest.raises(ValueError, match="not applicable"):
+        quasi.friction_model = "steady"
+
+
+def test_load_restores_older_serialized_defaults(tmp_path, monkeypatch):
+    """Old workspaces serialized every dynamic key (defaults included).
+
+    Restoring them must succeed (applicability is a construction-time
+    contract, bypassed by the restore path), while removed keys still fail
+    (covered by test_load_rejects_serialized_removed_settings).
+    """
+    from ptsnet.simulation import sim as sim_module
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    monkeypatch.chdir(tmp_path)
+    sim = PTSNETSimulation(
+        workspace_name="load-old-defaults-test",
+        inpfile=str(NETWORK_PATH),
+        settings={
+            "time_step": 0.01, "duration": 0.5, "default_wave_speed": 1200.0,
+            "wave_speed_method": "user", "save_results": False,
+        },
+    )
+
+    old_settings = {
+        "friction_model": "steady",
+        "save_results": False,
+        "kinematic_viscosity": 1.004e-6,
+        "iab_coefficient_method": "vardy_brown",
+        "iab_normalization": "friction-factor",
+        "iab_k": None,
+        "iab_laminar_c_star": 0.00476,
+    }
+
+    class FakeStorage:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def load_data(self, name):
+            if name == "settings":
+                return dict(old_settings)
+            if name == "inpfile":
+                return str(NETWORK_PATH)
+            raise AssertionError(f"unexpected stored value {name!r}")
+
+    class FakeProfiler:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def summarize_step_times(self):
+            pass
+
+    class FakeInitializer:
+        def __init__(self, *args, **kwargs):
+            self.friction_model = kwargs["friction_model"]
+
+    monkeypatch.setattr(sim_module, "StorageManager", FakeStorage)
+    monkeypatch.setattr(sim_module, "Profiler", FakeProfiler)
+    monkeypatch.setattr(sim_module, "Initializer", FakeInitializer)
+
+    sim.load("load-old-defaults-test")
+    assert sim.settings.friction_model == "steady"
+    assert sim.settings.kinematic_viscosity == pytest.approx(1.004e-6)
+    assert sim.initializer.friction_model == "steady"
+
+
+def test_new_diagnostic_fields_survive_persistence_roundtrip(tmp_path, monkeypatch):
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    monkeypatch.chdir(tmp_path)
+    sim = PTSNETSimulation(
+        workspace_name="persist-diag-test",
+        inpfile=str(NETWORK_PATH),
+        settings={
+            "friction_model": "quasi-steady",
+            "kinematic_viscosity": 2.008e-6,
+            "time_step": 0.01, "duration": 0.5, "default_wave_speed": 1200.0,
+            "wave_speed_method": "user", "save_results": True,
+            "show_progress": False,
+        },
+    )
+    sim.run()
+    before = sim.friction
+    assert before.calibration_anchored is not None
+    assert before.achieved_initial_friction_factor is not None
+
+    with PTSNETSimulation("persist-diag-test") as loaded:
+        after = loaded.friction
+    assert after.model == "quasi-steady"
+    np.testing.assert_array_equal(
+        after.calibration_anchored, before.calibration_anchored
+    )
+    np.testing.assert_allclose(
+        after.achieved_initial_friction_factor,
+        before.achieved_initial_friction_factor,
+        rtol=0, atol=0,
+    )
+    np.testing.assert_allclose(
+        after.initial_friction_factor, before.initial_friction_factor, rtol=0, atol=0
+    )

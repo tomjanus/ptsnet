@@ -231,13 +231,23 @@ def test_transitional_calibration_matches_epanet_oracle_and_fallbacks():
         input_roughness=None,
     ) == pytest.approx(0.001, rel=1e-10)
 
-    input_roughness = 0.0001
+    # No admissible epsilon/D reproduces f0=0.01 at Re=1e5 (the smooth-pipe
+    # factor already exceeds it): the closest attainable endpoint, 0, is
+    # returned instead of silently falling back to the input roughness.
     assert calibrate_relative_roughness(
         initial_friction_factor=0.01,
         reynolds=100000.0,
         diameter=0.5,
-        input_roughness=input_roughness,
-    ) == pytest.approx(input_roughness / 0.5)
+        input_roughness=0.0001,
+    ) == 0.0
+    # Symmetrically, a factor above the epsilon/D=1 value (~0.77 at this
+    # Reynolds number) clamps to 1.
+    assert calibrate_relative_roughness(
+        initial_friction_factor=0.9,
+        reynolds=100000.0,
+        diameter=0.5,
+        input_roughness=0.0001,
+    ) == 1.0
 
 
 def test_laminar_and_zero_flow_use_input_roughness_or_smooth_pipe_assumption():
@@ -821,7 +831,7 @@ def test_worker_spatial_coordinates_consistent_across_grid_generation_methods(
 def test_iab_settings_validate_parameters():
     from ptsnet.simulation.sim import PTSNETSettings
 
-    settings = PTSNETSettings()
+    settings = PTSNETSettings(friction_model="unsteady")
     assert settings.iab_normalization == "friction-factor"
     assert settings.iab_k is None
     assert settings.iab_laminar_c_star == pytest.approx(0.00476)
@@ -845,6 +855,7 @@ def test_iab_settings_round_trip_through_simplified_dict():
     from ptsnet.simulation.sim import PTSNETSettings
 
     settings = PTSNETSettings(
+        friction_model="unsteady",
         iab_normalization="momentum-source",
         iab_k=0.015,
         iab_laminar_c_star=0.000476,

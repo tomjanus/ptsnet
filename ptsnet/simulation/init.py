@@ -23,7 +23,12 @@ from ptsnet.simulation.constants import (
     VALVE_PROPERTIES,
     G,
 )
-from ptsnet.simulation.friction import KINEMATIC_VISCOSITY, calibrate_relative_roughness
+from ptsnet.simulation.friction import (
+    KINEMATIC_VISCOSITY,
+    calibrate_relative_roughness,
+    check_removed_friction_settings,
+    darcy_friction_factor,
+)
 from ptsnet.simulation.validation import check_compatibility
 from ptsnet.utils.data import imerge
 from ptsnet.utils.wntr_compat import get_network_graph
@@ -33,8 +38,11 @@ class Initializer:
 
     def __init__(self, inpfile, period = 0, skip_compatibility_check = False, warnings_on = True,
         friction_model = 'steady', kinematic_viscosity = KINEMATIC_VISCOSITY,
-        friction_factor_method = 'epanet', roughness_source = 'calibrated',
-        relative_roughness = None, _super = None):
+        _super = None, **kwargs):
+        check_removed_friction_settings(kwargs)
+        if kwargs:
+            unexpected = ", ".join(repr(k) for k in sorted(kwargs))
+            raise TypeError(f"Initializer got unexpected keyword argument(s): {unexpected}")
         self.wn = get_water_network(inpfile)
         self.ng = get_network_graph(self.wn)
         self._super = _super
@@ -44,9 +52,6 @@ class Initializer:
             wn=self.wn,
             friction_model=friction_model,
             kinematic_viscosity=kinematic_viscosity,
-            friction_factor_method=friction_factor_method,
-            roughness_source=roughness_source,
-            relative_roughness=relative_roughness,
         )
         self.num_points = 0
         self.num_segments = 0
@@ -293,8 +298,11 @@ def get_water_network(inpfile):
     return ENFile.read(inpfile)
 
 def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'steady',
-    kinematic_viscosity = KINEMATIC_VISCOSITY, friction_factor_method = 'epanet',
-    roughness_source = 'calibrated', relative_roughness = None):
+    kinematic_viscosity = KINEMATIC_VISCOSITY, **kwargs):
+    check_removed_friction_settings(kwargs)
+    if kwargs:
+        unexpected = ", ".join(repr(k) for k in sorted(kwargs))
+        raise TypeError(f"get_initial_conditions got unexpected keyword argument(s): {unexpected}")
 
     # EPANET initialization
 
@@ -470,27 +478,36 @@ def get_initial_conditions(inpfile, period = 0, wn = None, friction_model = 'ste
             / (ss['pipe'].length[idx] * ss['pipe'].velocity[idx]**2)
 
     if friction_enabled:
+        # epsilon/D is always the loss-equivalent calibration reproducing
+        # EPANET's initial factor f0 at the initial Reynolds number (with
+        # the configured nu): the static component stays EPANET's, and nu
+        # only shapes the dynamic response away from the initial state.
         for pipe in range(len(ss['pipe'].diameter)):
             diameter = ss['pipe'].diameter[pipe]
             velocity = abs(ss['pipe'].velocity[pipe])
             reynolds = velocity * diameter / kinematic_viscosity
             roughness = ss['pipe'].roughness[pipe]
-            if relative_roughness is not None:
-                ss['pipe'].relative_roughness[pipe] = float(relative_roughness)
-            elif roughness_source == 'smooth':
-                ss['pipe'].relative_roughness[pipe] = 0.0
-            elif roughness_source == 'input':
-                ss['pipe'].relative_roughness[pipe] = (
-                    float(roughness) / diameter if roughness > 0.0 else 0.0
-                )
+            calibrated = calibrate_relative_roughness(
+                initial_friction_factor=ss['pipe'].ffactor[pipe],
+                reynolds=reynolds,
+                diameter=diameter,
+                input_roughness=roughness if roughness > 0.0 else None,
+            )
+            ss['pipe'].relative_roughness[pipe] = calibrated
+            if reynolds > 0.0:
+                achieved = float(darcy_friction_factor(reynolds, calibrated))
             else:
-                ss['pipe'].relative_roughness[pipe] = calibrate_relative_roughness(
-                    initial_friction_factor=ss['pipe'].ffactor[pipe],
-                    reynolds=reynolds,
-                    diameter=diameter,
-                    input_roughness=roughness if roughness > 0.0 else None,
-                    friction_factor_method=friction_factor_method,
+                achieved = float(ss['pipe'].ffactor[pipe])
+            ss['pipe'].achieved_friction_factor[pipe] = achieved
+            ss['pipe'].calibration_anchored[pipe] = bool(
+                reynolds > 2000.0
+                and np.isclose(
+                    achieved,
+                    ss['pipe'].ffactor[pipe],
+                    rtol=1e-6,
+                    atol=0.0,
                 )
+            )
 
     # ss['pipe'].ffactor[ss['pipe'].ffactor >= CEIL_FFACTOR] = CEIL_FFACTOR
     # ss['pipe'].ffactor[ss['pipe'].ffactor <= FLOOR_FFACTOR] = FLOOR_FFACTOR

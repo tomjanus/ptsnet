@@ -6,7 +6,11 @@ computational point's local Reynolds number. The corrected unsteady mode
 retains that Darcy contribution and adds the Vítkovský-modified
 Brunone instantaneous-acceleration (IAB) term. This page documents the
 equations, units, implementation assumptions, and limitations; solver
-comparisons are code-to-code checks, not experimental validation.
+comparisons are code-to-code checks, not experimental validation. For
+sensor-placement and wave-detection studies — where friction-model choice
+controls how much of the first wavefront survives propagation to a distant
+sensor — see [Wave detection, sensor placement, and friction-model
+choice](wave-detection.md).
 
 ## Pre-change performance baseline
 

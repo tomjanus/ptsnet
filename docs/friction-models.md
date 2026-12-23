@@ -204,6 +204,70 @@ under matched initial conditions, forcing, wave speeds, and effective grids.
 Neither another implementation nor a numerically finer run is physical ground
 truth.
 
+### Why these three models? Evidence from Abdeldayem et al. (2021)
+
+Abdeldayem et al. (2021, reference 5) compared steady, quasi-steady, Hino,
+Daily, Brunone, Vítkovský, and convolution-based Vardy–Brown friction in a
+Python method-of-characteristics prototype against measurements from a copper
+reservoir–pipe–valve rig (15.49 m pipe, 0.020 m diameter, initial wave celerity
+1239 m/s, 0.003 s valve closure), then implemented the selected model in the
+WANDA engineering code. Their weighted assessment (user-input requirement and
+stability weighted 1, computational effort and accuracy weighted 3) supports
+PTSNet's three modes as an engineering progression — fixed baseline,
+Reynolds-updated baseline, then sign-corrected unsteady addition — rather than
+as three equally accurate options:
+
+- **`steady`** is retained as the unchanged default and static anchor. In the
+  paper's experiment it estimated the first pressure peak reasonably but
+  overestimated later oscillation peaks because it cannot represent the
+  frequency-dependent attenuation that grows in importance over the later
+  transient history. It is the right choice for backward compatibility and
+  short, first-peak-dominated checks, not for long-duration damping.
+- **`quasi-steady`** updates the factor with local Reynolds number, as in
+  PTSNet. Abdeldayem et al. note Jensen et al.'s finding that moving from
+  steady to quasi-steady friction alone improved accuracy almost negligibly,
+  with the useful gain coming from the unsteady term. PTSNet therefore retains
+  quasi-steady friction mainly as a selectable intermediate mode and as the
+  indispensable quasi-steady component beneath the unsteady source (the
+  paper's \(f=f_q+f_u\) decomposition; PTSNet's `unsteady` mode likewise keeps
+  the quasi-steady Darcy resistance and adds the IAB source). Do not expect
+  the standalone quasi-steady mode to correct later-peak damping.
+- **`unsteady`** uses the Vítkovský sign-corrected Brunone operator that
+  Abdeldayem et al. selected: it had the highest weighted total in their
+  matrix (69.5, ahead of uncorrected Brunone at 68), combining near-best
+  accuracy (8.5/10) with moderate, linear-order (\(O(N)\)) cost, no required
+  user input, and no observed numerical instability. It was also the only
+  unsteady-friction model found in the engineering codes they surveyed in
+  2021 — 18 of 21 codes used (quasi-)steady friction, while HAMMER, HYTRAN,
+  and TSNet used Vítkovský friction — and WANDA then adopted it, with the
+  authors reporting verification against the copper-rig measurements and
+  improved wave damping, shape, and timing over quasi-steady friction across
+  networks of varying pipe materials. PTSNet implements the same
+  sign-corrected convective bracket (see "Corrected unsteady friction"),
+  written here as a head-loss-gradient source rather than the paper's
+  additive friction-factor bookkeeping, with the normalization made explicit.
+
+Two practical consequences follow. First, the friction model has only a minor
+effect at the first pressure peak; differences emerge from about the third
+peak onward, so models should be judged on later peaks and full-trace error
+(the paper uses a sum-of-squared-error over the measured head history), not
+on the first peak alone. This matters most for the long, accurate pressure
+histories the paper identifies — for example inverse-transient leakage
+detection — where it concludes (quasi-)steady friction is inadequate. Second,
+their cross-code comparison attributes part of the post-fifth-peak divergence
+between TSNet, WANDA, and HAMMER to differing wave-speed adjustment schemes
+and discretizations, reinforcing the matched-effective-wave-speed and
+matched-effective-grid requirement stated above. Abdeldayem et al.'s scores
+come from one copper rig and their own weighting choices, so they justify the
+model *set* and the choice of the Vítkovský operator; they do not validate
+PTSNet's implementation against experiment.
+
+The models PTSNet does not offer are omitted on the same evidence: Hino's
+velocity-only model improved later oscillations only slightly and remained
+weak overall, Daily's acceleration model required a case-dependent empirical
+constant and developed spurious peak instabilities, and uncorrected Brunone
+friction is superseded by Vítkovský's sign correction.
+
 ## Quasi-steady friction
 
 At each pipe point, quasi-steady mode computes
@@ -339,7 +403,8 @@ steady mode.
 
 The `"unsteady"` selector uses the Vítkovský sign-corrected, instantaneous
 acceleration form of the Brunone model (Brunone et al., 2000; Bergant et al.,
-2001; Vítkovský et al., 2006; references 7, 9, and 10). Its total source
+2001; Vítkovský et al., 2006; Abdeldayem et al., 2021; references 5, 7, 9,
+and 10). Its total source
 contains the same quasi-steady Darcy contribution described above and the
 IAB gradient
 
@@ -492,6 +557,45 @@ interaction, cavitation, two-phase flow, or temperature-dependent viscosity.
 The laminar coefficient discrepancy above is retained transparently rather
 than treated as experimentally resolved. Neither formula tests nor agreement
 between software implementations establish experimental accuracy.
+
+### Remaining modelling gaps identified by Abdeldayem et al. (2021)
+
+The paper also identifies capability PTSNet does not yet have. These are
+documented here as future-work requirements, not implemented features:
+
+1. **Convolution-based frequency-dependent friction** (Zielke, 1968,
+   reference 11; Vardy and Brown weighting functions, reference 8). In
+   Abdeldayem et al.'s comparison the convolution model was the most accurate
+   (10/10, with the best damping and wave attenuation), ahead of Vítkovský
+   friction, but it ranked last on computational effort (2/10): their direct
+   convolution cost grew polynomially (\(O(N^2)\) in simulation length) and
+   required the discharge history from the start of the event, becoming heavy
+   after a few seconds. That conflicts with the local, history-free design
+   above, which needs only the current and previous flow levels. A future
+   optional convolution mode would need its own specification — weighting
+   function per flow regime, an efficient recursive or truncated evaluation
+   rather than direct convolution, per-point history/state storage and its
+   MPI memory scaling, and a validated normalization conversion — before it
+   could be offered as PTSNet's high-accuracy mode for long transient traces.
+2. **Viscoelastic pipe-wall behaviour for plastic pipes.** In the paper's
+   WANDA material sweep (a synthetic study, not a plastic-pipe experiment),
+   the PVC case was judged unrealistic precisely because viscoelastic effects
+   are the major damping mechanism in later oscillations when unsteady
+   friction is the only damping addition, and the authors conclude that
+   implementing pipe-wall rheological behaviour is crucial as PVC and HDPE
+   enter distribution networks. PTSNet's per-pipe wave speed is an elastic
+   parameter only; it carries no creep or retardation state. For plastic-pipe
+   networks, therefore, `unsteady` friction must not be interpreted as a
+   substitute for viscoelastic wall damping, and adding that physics needs a
+   separate specification with measured plastic-pipe validation data.
+3. **A machine-readable experimental benchmark.** The copper-rig measurements
+   behind the paper's model comparison are a candidate validation case, but
+   the article publishes the traces as figures and states that extended data
+   are available on request. PTSNet holds no machine-readable copy, so the
+   TNET3 and TSNet Plus comparisons in this guide remain numerical-sensitivity
+   and code-to-code evidence only; obtaining the underlying measured traces
+   would be the prerequisite for any experimental-validation claim about the
+   `unsteady` mode.
 
 ## Choosing a time step and effective grid
 

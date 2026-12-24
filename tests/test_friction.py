@@ -1203,3 +1203,132 @@ def test_zero_iab_k_matches_quasi_steady_simulation_within_tolerance(
     # relative and absolute tolerance to allow for floating-point arithmetic.
     for actual, expected in zip(unsteady_zero_k, quasi_steady):
         np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+def test_characteristic_segment_iab_slopes_follow_branches_and_pipe_geometry():
+    from ptsnet.simulation.friction import iab_friction_gradient
+
+    coordinates = np.array([0.0, 0.5, 2.0, 0.0, 1.5, 0.0])
+    velocity = np.array([0.0, 1.0, 16.0, 3.0, 0.0, -2.0])
+    previous_velocity = velocity.copy()
+    diameter = np.full(6, 0.1)
+    wave_speed = np.full(6, 1000.0)
+    dx = np.ones(6)
+    point_indices = np.array([0, 1, 2, 4, 5, 7])
+    pipe_indices = np.array([0, 0, 0, 1, 1, 2])
+    common = dict(
+        velocity=velocity,
+        previous_velocity=previous_velocity,
+        diameter=diameter,
+        wave_speed=wave_speed,
+        dx=dx,
+        time_step=0.5,
+        point_indices=point_indices,
+        pipe_indices=pipe_indices,
+        first_step=True,
+        iab_k=0.25,
+        spatial_coordinates=coordinates,
+        spatial_scheme="characteristic-segment",
+    )
+
+    point_centered_default = iab_friction_gradient(
+        velocity,
+        previous_velocity,
+        diameter,
+        wave_speed,
+        dx,
+        0.5,
+        point_indices,
+        pipe_indices,
+        first_step=True,
+        iab_k=0.25,
+        spatial_coordinates=coordinates,
+    )
+    point_centered_explicit = iab_friction_gradient(
+        velocity,
+        previous_velocity,
+        diameter,
+        wave_speed,
+        dx,
+        0.5,
+        point_indices,
+        pipe_indices,
+        first_step=True,
+        iab_k=0.25,
+        spatial_coordinates=coordinates,
+        spatial_scheme="point-centered",
+    )
+    np.testing.assert_array_equal(point_centered_default, point_centered_explicit)
+
+    plus = iab_friction_gradient(**common, characteristic_direction="plus")
+    minus = iab_friction_gradient(**common, characteristic_direction="minus")
+    prefactor = 0.25 / (2.0 * 9.807)
+    expected_plus_slope = np.array([2.0, 10.0, 10.0, -2.0, -2.0, 0.0])
+    expected_minus_slope = np.array([2.0, 2.0, 10.0, -2.0, -2.0, 0.0])
+    np.testing.assert_allclose(
+        plus,
+        prefactor * (-wave_speed * np.sign(velocity) * np.abs(expected_plus_slope)),
+    )
+    np.testing.assert_allclose(
+        minus,
+        prefactor * (-wave_speed * np.sign(velocity) * np.abs(expected_minus_slope)),
+    )
+    assert plus[1] != pytest.approx(minus[1])
+
+    # Reversing the velocity changes the IAB sign correction, not the
+    # characteristic's fixed geometric interval.
+    reverse = iab_friction_gradient(
+        **{**common, "velocity": -velocity, "previous_velocity": -velocity},
+        characteristic_direction="plus",
+    )
+    np.testing.assert_allclose(reverse, -plus)
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        pytest.param(
+            __import__("ptsnet.simulation._sfuncs", fromlist=["run_interior_step_unsteady"])
+            .run_interior_step_unsteady,
+            id="python",
+        ),
+        pytest.param(
+            __import__("ptsnet.simulation.funcs", fromlist=["run_interior_step_unsteady"])
+            .run_interior_step_unsteady,
+            id="numba",
+        ),
+    ],
+)
+def test_unsteady_characteristics_accept_distinct_branch_iab_sources(step):
+    q0 = np.array([0.0, 0.01, 0.02, 0.0])
+    h0 = np.array([100.0, 99.0, 98.0, 97.0])
+    b = np.full(4, 2.0)
+    resistance = np.zeros(4)
+    cp, bp, cm, bm = (np.zeros(4) for _ in range(4))
+    q1, h1 = np.zeros(4), np.zeros(4)
+    has_characteristic = np.ones(4, dtype=np.int64)
+    common_source = np.zeros(4)
+    plus_source = np.array([1.0, 2.0, 3.0, 4.0])
+    minus_source = np.array([10.0, 20.0, 30.0, 40.0])
+
+    step(
+        q0,
+        h0,
+        q1,
+        h1,
+        b,
+        resistance,
+        cp,
+        bp,
+        cm,
+        bm,
+        has_characteristic,
+        has_characteristic,
+        common_source,
+        np.zeros(4),
+        friction_head_plus=plus_source,
+        friction_head_minus=minus_source,
+    )
+
+    assert cp[1] == pytest.approx(h0[0] + b[1] * q0[0] - plus_source[0])
+    assert cm[1] == pytest.approx(h0[2] - b[1] * q0[2] + minus_source[2])

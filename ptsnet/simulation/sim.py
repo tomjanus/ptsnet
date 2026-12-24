@@ -49,7 +49,13 @@ class PTSNETSettings:
     # initialised pipe state, and the worker; persistence restore bypasses
     # the freeze via _restore_friction_setting.
     _FROZEN_ALWAYS = ('kinematic_viscosity',)
-    _FROZEN_AFTER_INIT = ('iab_normalization', 'iab_k', 'iab_laminar_c_star', 'iab_coefficient_method')
+    _FROZEN_AFTER_INIT = (
+        'iab_normalization',
+        'iab_k',
+        'iab_laminar_c_star',
+        'iab_coefficient_method',
+        'iab_spatial_scheme',
+    )
 
     simplified_settings = (
         'time_step',
@@ -70,6 +76,7 @@ class PTSNETSettings:
         'iab_normalization',
         'iab_k',
         'iab_laminar_c_star',
+        'iab_spatial_scheme',
         'kinematic_viscosity',
         'iab_coefficient_method')
 
@@ -94,6 +101,7 @@ class PTSNETSettings:
         iab_laminar_c_star: float = _UNSET,
         kinematic_viscosity: float = _UNSET,
         iab_coefficient_method: str = _UNSET,
+        iab_spatial_scheme: str = _UNSET,
         _super = None,
         **kwargs):
 
@@ -112,6 +120,7 @@ class PTSNETSettings:
             ('iab_laminar_c_star', iab_laminar_c_star),
             ('kinematic_viscosity', kinematic_viscosity),
             ('iab_coefficient_method', iab_coefficient_method),
+            ('iab_spatial_scheme', iab_spatial_scheme),
         ):
             if _value is not _UNSET and _value is not None:
                 _explicit.add(_name)
@@ -126,6 +135,8 @@ class PTSNETSettings:
             kinematic_viscosity = 1.004e-6
         if iab_coefficient_method is _UNSET:
             iab_coefficient_method = 'vardy_brown'
+        if iab_spatial_scheme is _UNSET:
+            iab_spatial_scheme = 'point-centered'
 
         self._super = _super
         self.time_step = time_step
@@ -146,6 +157,7 @@ class PTSNETSettings:
         self.iab_laminar_c_star = iab_laminar_c_star
         self.kinematic_viscosity = kinematic_viscosity
         self.iab_coefficient_method = iab_coefficient_method
+        self.iab_spatial_scheme = iab_spatial_scheme
         if self.iab_coefficient_method == 'constant' and self.iab_k is None:
             raise ValueError("iab_coefficient_method='constant' requires iab_k to be set")
         validate_friction_applicability(self.friction_model, _explicit)
@@ -251,6 +263,14 @@ class PTSNETSettings:
             raise ValueError(
                 "iab_coefficient_method must be 'vardy_brown' or 'constant', "
                 f"not {value!r}"
+            )
+        elif name == 'iab_spatial_scheme' and (
+            not isinstance(value, str)
+            or value not in ('point-centered', 'characteristic-segment')
+        ):
+            raise ValueError(
+                "iab_spatial_scheme must be 'point-centered' or "
+                f"'characteristic-segment', not {value!r}"
             )
         elif name == 'iab_coefficient_method' and value == 'constant' and 'iab_k' in self.__dict__ and self.__dict__['iab_k'] is None and 'settingsOK' in self.__dict__:
             raise ValueError("iab_coefficient_method='constant' requires iab_k to be set")
@@ -522,6 +542,7 @@ class PTSNETSimulation:
             iab_laminar_c_star=(
                 float(s.iab_laminar_c_star) if unsteady else None
             ),
+            iab_spatial_scheme=s.iab_spatial_scheme if unsteady else None,
             pipe_labels=pipe_labels,
             relative_roughness=relative,
             input_roughness=input_rough,
@@ -782,6 +803,37 @@ class PTSNETSimulation:
         self.settings.is_initialized = True
         self.save_init_data()
 
+    def _validate_iab_characteristic_alignment(self):
+        """Require point-aligned characteristic feet for segment IAB sources."""
+        if (
+            self.settings.friction_model != 'unsteady'
+            or self.settings.iab_spatial_scheme != 'characteristic-segment'
+        ):
+            return
+
+        pipes = self.ss['pipe']
+        travel_distance = (
+            np.asarray(pipes.wave_speed, dtype=float) * self.settings.time_step
+        )
+        grid_spacing = np.asarray(pipes.dx, dtype=float)
+        aligned = np.isclose(
+            travel_distance, grid_spacing, rtol=1e-12, atol=0.0
+        )
+        if np.all(aligned):
+            return
+
+        pipe_index = int(np.flatnonzero(~aligned)[0])
+        labels = getattr(pipes, 'labels', None)
+        pipe_label = labels[pipe_index] if labels is not None else pipe_index
+        raise ValueError(
+            "iab_spatial_scheme='characteristic-segment' requires aligned "
+            "characteristic feet (a * time_step must match pipe grid spacing "
+            "dx within relative tolerance 1e-12); "
+            f"pipe {pipe_label!r} has a * time_step="
+            f"{travel_distance[pipe_index]:.17g} m and "
+            f"dx={grid_spacing[pipe_index]:.17g} m"
+        )
+
 
     def _resolve_pipe_output_requests(self):
         if not self.pipe_output_requests:
@@ -798,6 +850,9 @@ class PTSNETSimulation:
         )
 
     def _distribute_work(self):
+        # This is the single worker-construction path. Validate only after
+        # initialization has finalized per-pipe wave speeds and grid spacing.
+        self._validate_iab_characteristic_alignment()
         self.worker = Worker(
             router = self.router,
             num_points = self.num_points,
@@ -814,6 +869,7 @@ class PTSNETSimulation:
             iab_laminar_c_star = self.settings.iab_laminar_c_star,
             kinematic_viscosity = self.settings.kinematic_viscosity,
             iab_coefficient_method = self.settings.iab_coefficient_method,
+            iab_spatial_scheme = self.settings.iab_spatial_scheme,
             interior_point_variables = self.interior_point_variables)
 
         self.results = self.worker.results

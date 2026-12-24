@@ -145,6 +145,7 @@ sim = PTSNETSimulation(
         iab=IABConfig(
             coefficient_method="vardy_brown",  # or "constant" (requires k)
             normalization="friction-factor",   # or "momentum-source"
+            spatial_scheme="point-centered",   # or "characteristic-segment"
             k=None,
             laminar_c_star=0.00476,
         ),
@@ -194,6 +195,31 @@ calibration reproduced `f0` at the initial state
 relative roughness is a loss-equivalent value that reproduces the initial
 steady factor under the EPANET correlation — not a measured material
 property. Per-point friction time series are not currently stored.
+
+The IAB spatial scheme is selected only for `friction_model="unsteady"`:
+
+| `iab_spatial_scheme` | Spatial IAB derivative |
+| --- | --- |
+| `"point-centered"` | The default and existing behavior: centered differences at interior points and one-sided differences at pipe ends. |
+| `"characteristic-segment"` | Branch-specific adjacent-interval secants from the current known-time velocity: the plus characteristic uses the interval to its right, and the minus characteristic uses the interval to its left. |
+
+The setting is available as the flat `settings` key or as
+`IABConfig(spatial_scheme=...)`. It is recorded in serialized simulation
+settings and in the active unsteady-friction diagnostics. Characteristic
+secants use actual neighboring coordinates, stay within each pipe, and use
+the available same-pipe interval at an end (a single-point pipe has zero
+spatial gradient). Because PTSNet's current MOC update has no
+characteristic-foot interpolation convention, this scheme is supported only
+when every pipe is point-aligned: the characteristic travel distance
+`a * time_step` must match that pipe's grid spacing `dx` within relative
+tolerance `1e-12`. Initialization raises `ValueError` if this condition is
+not met. This matters for `wave_speed_method="dt"`, which can leave a
+non-unit Courant number after segment counts are rounded. Aligned `dt` grids
+are accepted; `point-centered` retains its existing behavior on non-aligned
+grids. The two branches can supply different IAB values to the characteristic
+update. The option changes only the spatial IAB stencil, not its sign
+correction, temporal difference, coefficient, or normalization. The default
+remains `point-centered` for backwards compatibility.
 
 As a practical starting point:
 

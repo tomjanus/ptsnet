@@ -50,6 +50,9 @@ class Worker:
         self.iab_normalization = kwargs.get('iab_normalization', 'friction-factor')
         self.iab_k = kwargs.get('iab_k')
         self.iab_laminar_c_star = kwargs.get('iab_laminar_c_star', 0.00476)
+        self.iab_spatial_scheme = kwargs.get(
+            'iab_spatial_scheme', 'point-centered'
+        )
         self.kinematic_viscosity = kwargs.get('kinematic_viscosity', KINEMATIC_VISCOSITY)
         self.iab_coefficient_method = kwargs.get('iab_coefficient_method', 'vardy_brown')
         self.friction_enabled = self.friction_model in ('quasi-steady', 'unsteady')
@@ -466,12 +469,22 @@ class Worker:
             )
 
         friction_head = None
+        friction_head_plus = None
+        friction_head_minus = None
         if self.friction_model == 'unsteady':
             area = self.point_properties.area
             velocity = Q0 / area
             previous_velocity = Q1 / area
             wave_speed = self.point_properties.B * G * area
-            friction_gradient = iab_friction_gradient(
+            iab_options = dict(
+                first_step=(t == 1),
+                iab_normalization=self.iab_normalization,
+                iab_k=self.iab_k,
+                iab_laminar_c_star=self.iab_laminar_c_star,
+                spatial_coordinates=self.point_properties.spatial_coordinate,
+                kinematic_viscosity=self.kinematic_viscosity,
+            )
+            gradient_args = (
                 velocity,
                 previous_velocity,
                 self.point_properties.diameter,
@@ -480,21 +493,38 @@ class Worker:
                 self.time_step,
                 self.points,
                 self.global_where.points['to_pipes'][self.points],
-                first_step=(t == 1),
-                iab_normalization=self.iab_normalization,
-                iab_k=self.iab_k,
-                iab_laminar_c_star=self.iab_laminar_c_star,
-                spatial_coordinates=self.point_properties.spatial_coordinate,
-                kinematic_viscosity=self.kinematic_viscosity,
             )
-            # J_u is a head-loss gradient (m/m); integrate it along a
-            # characteristic over a*dt to obtain a head increment (m).
-            friction_head = wave_speed * self.time_step * friction_gradient
+            if self.iab_spatial_scheme == 'characteristic-segment':
+                gradient_plus = iab_friction_gradient(
+                    *gradient_args,
+                    spatial_scheme=self.iab_spatial_scheme,
+                    characteristic_direction='plus',
+                    **iab_options,
+                )
+                gradient_minus = iab_friction_gradient(
+                    *gradient_args,
+                    spatial_scheme=self.iab_spatial_scheme,
+                    characteristic_direction='minus',
+                    **iab_options,
+                )
+                # Each branch carries its own source from the current known
+                # velocity field, integrated over a*dt.
+                friction_head_plus = wave_speed * self.time_step * gradient_plus
+                friction_head_minus = wave_speed * self.time_step * gradient_minus
+                friction_head = friction_head_plus
+            else:
+                friction_gradient = iab_friction_gradient(
+                    *gradient_args,
+                    **iab_options,
+                )
+                # J_u is a head-loss gradient (m/m); integrate it along a
+                # characteristic over a*dt to obtain a head increment (m).
+                friction_head = wave_speed * self.time_step * friction_gradient
 
         ###
         self.profiler.start('run_interior_step')
         if self.friction_model == 'unsteady':
-            run_interior_step_unsteady(
+            step_args = (
                 Q0, H0, Q1, H1,
                 self.point_properties.B,
                 self.point_properties.R,
@@ -505,7 +535,16 @@ class Worker:
                 self.point_properties.has_plus,
                 self.point_properties.has_minus,
                 friction_head,
-                friction_damping)
+                friction_damping,
+            )
+            if self.iab_spatial_scheme == 'characteristic-segment':
+                run_interior_step_unsteady(
+                    *step_args,
+                    friction_head_plus=friction_head_plus,
+                    friction_head_minus=friction_head_minus,
+                )
+            else:
+                run_interior_step_unsteady(*step_args)
         else:
             if self.friction_model == 'quasi-steady':
                 run_interior_step_quasi_steady(

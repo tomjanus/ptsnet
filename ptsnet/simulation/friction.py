@@ -15,6 +15,7 @@ _MAX_FLOAT = np.finfo(np.float64).max
 FRICTION_MODELS = ('steady', 'quasi-steady', 'unsteady')
 IAB_COEFFICIENT_METHODS = ('vardy_brown', 'constant')
 IAB_NORMALIZATIONS = ('friction-factor', 'momentum-source')
+IAB_SPATIAL_SCHEMES = ('point-centered', 'characteristic-segment')
 
 # Settings keys removed by the friction-config simplification: the static
 # friction component is EPANET's and is not configurable. The names are
@@ -34,6 +35,7 @@ _UNSTEADY_FRICTION_KEYS = (
     'iab_normalization',
     'iab_k',
     'iab_laminar_c_star',
+    'iab_spatial_scheme',
 )
 DYNAMIC_FRICTION_KEYS = _QUASI_STEADY_FRICTION_KEYS + _UNSTEADY_FRICTION_KEYS
 
@@ -97,18 +99,26 @@ class IABConfig:
     Unset fields fall back to the legacy flat ``settings`` keys and then
     to the ``PTSNETSettings`` defaults. ``k`` is the Brunone coefficient
     itself (not C-star); ``laminar_c_star`` is the laminar C-star value.
+    ``spatial_scheme`` selects the point-centred default or the explicit
+    characteristic-segment alternative.
     """
 
     coefficient_method: str | None = None
     normalization: str | None = None
     k: float | None = None
     laminar_c_star: float | None = None
+    spatial_scheme: str | None = None
 
     def __post_init__(self):
         if self.coefficient_method is not None and self.coefficient_method not in IAB_COEFFICIENT_METHODS:
             raise ValueError(f"iab coefficient_method must be one of {IAB_COEFFICIENT_METHODS}, not {self.coefficient_method!r}")
         if self.normalization is not None and self.normalization not in IAB_NORMALIZATIONS:
             raise ValueError(f"iab normalization must be one of {IAB_NORMALIZATIONS}, not {self.normalization!r}")
+        if self.spatial_scheme is not None and self.spatial_scheme not in IAB_SPATIAL_SCHEMES:
+            raise ValueError(
+                f"iab_spatial_scheme must be one of {IAB_SPATIAL_SCHEMES}, "
+                f"not {self.spatial_scheme!r}"
+            )
         if self.k is not None:
             object.__setattr__(self, 'k', _validate_iab_scalar(self.k, 'iab_k', allow_zero=True))
         if self.laminar_c_star is not None:
@@ -124,6 +134,8 @@ class IABConfig:
             flat['iab_k'] = self.k
         if self.laminar_c_star is not None:
             flat['iab_laminar_c_star'] = self.laminar_c_star
+        if self.spatial_scheme is not None:
+            flat['iab_spatial_scheme'] = self.spatial_scheme
         return flat
 
     def to_dict(self) -> dict:
@@ -136,6 +148,8 @@ class IABConfig:
             out['k'] = self.k
         if self.laminar_c_star is not None:
             out['laminar_c_star'] = self.laminar_c_star
+        if self.spatial_scheme is not None:
+            out['spatial_scheme'] = self.spatial_scheme
         return out
 
     @classmethod
@@ -145,6 +159,7 @@ class IABConfig:
             normalization=data.get('normalization'),
             k=data.get('k'),
             laminar_c_star=data.get('laminar_c_star'),
+            spatial_scheme=data.get('spatial_scheme'),
         )
 
 
@@ -254,7 +269,8 @@ class FrictionDiagnostics:
 
     Only parameters applicable to the selected model are reported as
     active: ``kinematic_viscosity`` is ``None`` in steady mode, and the
-    IAB fields are ``None`` unless the model is ``'unsteady'``.
+    IAB fields, including ``iab_spatial_scheme``, are ``None`` unless the
+    model is ``'unsteady'``.
     Per-pipe arrays are copies from the initialised steady state when
     available (dynamic modes); the relative-roughness arrays are ``None``
     in steady mode, where those columns do not exist.
@@ -271,6 +287,7 @@ class FrictionDiagnostics:
     iab_normalization: str | None
     iab_k: float | None
     iab_laminar_c_star: float | None
+    iab_spatial_scheme: str | None
     pipe_labels: tuple = ()
     relative_roughness: np.ndarray | None = field(default=None, compare=False)
     input_roughness: np.ndarray | None = field(default=None, compare=False)
@@ -1043,6 +1060,55 @@ def _spatial_velocity_gradient_kernel(
     return spatial_gradient
 
 
+@njit(cache=True)
+def _characteristic_segment_velocity_gradient_kernel(
+    velocity: np.ndarray,
+    dx: np.ndarray,
+    spatial_coordinates: np.ndarray,
+    point_indices: np.ndarray,
+    pipe_indices: np.ndarray,
+    use_spatial_coordinates: bool,
+    characteristic_direction: int,
+) -> np.ndarray:
+    """Evaluate one-sided interval secants in a fixed MOC direction.
+
+    Direction ``1`` selects the interval to the right of each source point;
+    direction ``-1`` selects the interval to its left. At a pipe end, use the
+    available same-pipe interval. A one-point pipe has zero spatial gradient.
+    """
+    gradients = np.zeros_like(velocity)
+    for point in range(velocity.size):
+        has_left = (
+            point > 0
+            and pipe_indices[point - 1] == pipe_indices[point]
+            and point_indices[point - 1] + 1 == point_indices[point]
+        )
+        has_right = (
+            point + 1 < velocity.size
+            and pipe_indices[point + 1] == pipe_indices[point]
+            and point_indices[point] + 1 == point_indices[point + 1]
+        )
+
+        use_right = characteristic_direction == 1
+        if (use_right and has_right) or (not use_right and not has_left and has_right):
+            if use_spatial_coordinates:
+                spacing = spatial_coordinates[point + 1] - spatial_coordinates[point]
+            else:
+                spacing = dx[point]
+            gradients[point] = (
+                velocity[point + 1] - velocity[point]
+            ) / spacing
+        elif has_left:
+            if use_spatial_coordinates:
+                spacing = spatial_coordinates[point] - spatial_coordinates[point - 1]
+            else:
+                spacing = dx[point]
+            gradients[point] = (
+                velocity[point] - velocity[point - 1]
+            ) / spacing
+    return gradients
+
+
 def _validate_spatial_coordinates(
     spatial_coordinates: np.ndarray, pipe_indices: np.ndarray
 ) -> None:
@@ -1117,6 +1183,8 @@ def _iab_friction_gradient_kernel(
     dx: np.ndarray,
     spatial_coordinates: np.ndarray,
     use_spatial_coordinates: bool,
+    use_characteristic_segments: bool,
+    characteristic_direction: int,
     time_step: float,
     point_indices: np.ndarray,
     pipe_indices: np.ndarray,
@@ -1170,8 +1238,12 @@ def _iab_friction_gradient_kernel(
 
     Notes
     -----
-    Temporal acceleration is a backward difference; spatial acceleration is
-    centered where both same-pipe neighbors exist and one-sided otherwise.
+    Temporal acceleration is a backward difference. With the default
+    ``point-centered`` scheme, spatial acceleration is centered where both
+    same-pipe neighbors exist and one-sided otherwise. The
+    ``characteristic-segment`` scheme selects the right interval secant for
+    the plus branch and the left interval secant for the minus branch, with
+    the available same-pipe interval used at an end.
     No stencil crosses pipe boundaries:
 
     .. math::
@@ -1245,14 +1317,25 @@ def _iab_friction_gradient_kernel(
        Smooth Pipe Friction.” *Journal of Hydraulic Research*, 33(4),
        435–456. https://doi.org/10.1080/00221689509498654
     """
-    spatial_gradient = _spatial_velocity_gradient_kernel(
-        velocity,
-        dx,
-        spatial_coordinates,
-        point_indices,
-        pipe_indices,
-        use_spatial_coordinates,
-    )
+    if use_characteristic_segments:
+        spatial_gradient = _characteristic_segment_velocity_gradient_kernel(
+            velocity,
+            dx,
+            spatial_coordinates,
+            point_indices,
+            pipe_indices,
+            use_spatial_coordinates,
+            characteristic_direction,
+        )
+    else:
+        spatial_gradient = _spatial_velocity_gradient_kernel(
+            velocity,
+            dx,
+            spatial_coordinates,
+            point_indices,
+            pipe_indices,
+            use_spatial_coordinates,
+        )
 
     gradients = np.empty_like(velocity)
     for point in range(velocity.size):
@@ -1301,6 +1384,8 @@ def iab_friction_gradient(
     iab_laminar_c_star: float = 0.00476,
     spatial_coordinates: np.ndarray | None = None,
     kinematic_viscosity: float = KINEMATIC_VISCOSITY,
+    spatial_scheme: str = "point-centered",
+    characteristic_direction: str | None = None,
 ) -> np.ndarray:
     r"""Compute the Vítkovský-modified Brunone IAB friction gradient.
 
@@ -1340,6 +1425,16 @@ def iab_friction_gradient(
         increasing within each pipe and may reset at a pipe boundary. When
         None (default), the legacy uniform-spacing stencil based on ``dx``
         is used, preserving previous behaviour and call patterns.
+    spatial_scheme : {"point-centered", "characteristic-segment"}, optional
+        Spatial IAB derivative convention. ``point-centered`` retains the
+        centered interior and one-sided pipe-end stencil. For
+        ``characteristic-segment``, ``characteristic_direction`` selects a
+        same-pipe interval secant for one characteristic branch.
+    characteristic_direction : {"plus", "minus"} or None, optional
+        Required when ``spatial_scheme="characteristic-segment"``. ``plus``
+        selects the interval to the right of a source point, and ``minus``
+        selects the interval to its left; at a pipe end the available
+        same-pipe interval is used.
 
     Returns
     -------
@@ -1359,13 +1454,14 @@ def iab_friction_gradient(
 
     Notes
     -----
-    Temporal acceleration is a backward difference. Spatial acceleration
-    uses a centered difference in the interior of each pipe and a one-sided
-    difference at a pipe end. With ``spatial_coordinates`` the interior
-    stencil is the second-order three-point non-uniform formula documented
-    in ``spatial_velocity_gradient`` and pipe ends use the actual
-    neighbouring interval; without it, the legacy ``dx`` stencil is used
-    unchanged. The first step has zero temporal acceleration.
+    Temporal acceleration is a backward difference. The default
+    ``point-centered`` scheme uses a centered difference in the interior and
+    a one-sided difference at a pipe end. With ``spatial_coordinates`` the
+    interior stencil is the second-order three-point non-uniform formula
+    documented in ``spatial_velocity_gradient``; without it, the legacy
+    ``dx`` stencil is used unchanged. The ``characteristic-segment`` scheme
+    instead uses the branch's adjacent interval secant and actual coordinates
+    when provided. The first step has zero temporal acceleration.
     Following the Vítkovský-modified Brunone formulation (Brunone et al.,
     2000; Vítkovský et al., 2006; Abdeldayem et al., 2021), the default
     friction-factor normalization is
@@ -1448,6 +1544,22 @@ def iab_friction_gradient(
         raise ValueError(
             "iab_normalization must be 'friction-factor' or 'momentum-source'"
         )
+    if not isinstance(spatial_scheme, str) or spatial_scheme not in IAB_SPATIAL_SCHEMES:
+        raise ValueError(
+            "iab_spatial_scheme must be 'point-centered' or "
+            "'characteristic-segment'"
+        )
+    if spatial_scheme == "characteristic-segment":
+        if characteristic_direction not in ("plus", "minus"):
+            raise ValueError(
+                "characteristic_direction must be 'plus' or 'minus' "
+                "for the characteristic-segment IAB scheme"
+            )
+    elif characteristic_direction is not None:
+        raise ValueError(
+            "characteristic_direction is only valid with "
+            "spatial_scheme='characteristic-segment'"
+        )
     if iab_k is not None:
         iab_k = _validate_iab_scalar(iab_k, "iab_k", allow_zero=True)
     iab_laminar_c_star = _validate_iab_scalar(
@@ -1499,6 +1611,8 @@ def iab_friction_gradient(
         dx,
         dx if spatial_coordinates is None else spatial_coordinates,
         spatial_coordinates is not None,
+        spatial_scheme == "characteristic-segment",
+        1 if characteristic_direction == "plus" else -1,
         time_step,
         point_indices,
         pipe_indices,

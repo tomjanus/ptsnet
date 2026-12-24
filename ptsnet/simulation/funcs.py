@@ -56,7 +56,8 @@ def run_interior_step_quasi_steady(Q0, H0, Q1, H1, B, R, Cp, Bp, Cm, Bm,
 
 @jit(nopython = True)
 def run_interior_step_unsteady(Q0, H0, Q1, H1, B, R, Cp, Bp, Cm, Bm,
-    has_plus, has_minus, friction_head, friction_damping=None):
+    has_plus, has_minus, friction_head, friction_damping=None,
+    friction_head_plus=None, friction_head_minus=None):
     """Solve interior points with quasi-steady and integrated IAB friction.
 
     ``friction_head`` is ``a * dt * J_u`` in metres. Its sign is negative
@@ -64,18 +65,22 @@ def run_interior_step_unsteady(Q0, H0, Q1, H1, B, R, Cp, Bp, Cm, Bm,
     """
     if friction_damping is None:
         friction_damping = R * np.abs(Q0)
-    Cm[0] = H0[1] - B[0]*Q0[1] + friction_head[1]
-    Cp[-1] = H0[-2] + B[-2]*Q0[-2] - friction_head[-2]
+    if friction_head_plus is None:
+        friction_head_plus = friction_head
+    if friction_head_minus is None:
+        friction_head_minus = friction_head
+    Cm[0] = H0[1] - B[0]*Q0[1] + friction_head_minus[1]
+    Cp[-1] = H0[-2] + B[-2]*Q0[-2] - friction_head_plus[-2]
     Bm[0] = B[0] + friction_damping[1]
     Bp[-1] = B[-2] + friction_damping[-2]
 
     for i in range(1, len(Q0)-1):
         Cm[i] = (
-            H0[i+1] - B[i]*Q0[i+1] + friction_head[i+1]
+            H0[i+1] - B[i]*Q0[i+1] + friction_head_minus[i+1]
         ) * has_minus[i]
         Bm[i] = (B[i] + friction_damping[i+1]) * has_minus[i]
         Cp[i] = (
-            H0[i-1] + B[i]*Q0[i-1] - friction_head[i-1]
+            H0[i-1] + B[i]*Q0[i-1] - friction_head_plus[i-1]
         ) * has_plus[i]
         Bp[i] = (B[i] + friction_damping[i-1]) * has_plus[i]
         H1[i] = (Cp[i]*Bm[i] + Cm[i]*Bp[i]) / (Bp[i] + Bm[i])

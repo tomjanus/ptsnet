@@ -48,6 +48,40 @@ def test_config_to_dict_from_dict_roundtrip():
     assert config.to_dict()["iab"]["k"] == pytest.approx(0.015)
 
 
+def test_iab_spatial_scheme_validates_and_round_trips():
+    from ptsnet.simulation.friction import FrictionConfig, IABConfig
+    from ptsnet.simulation.sim import PTSNETSettings
+
+    assert IABConfig().to_flat_dict() == {}
+    assert PTSNETSettings().iab_spatial_scheme == "point-centered"
+
+    config = FrictionConfig(
+        model="unsteady",
+        iab=IABConfig(spatial_scheme="characteristic-segment"),
+    )
+    assert FrictionConfig.from_dict(config.to_dict()) == config
+    assert config.to_dict()["iab"]["spatial_scheme"] == "characteristic-segment"
+
+    settings = PTSNETSettings(
+        friction_model="unsteady", iab_spatial_scheme="characteristic-segment"
+    )
+    restored = PTSNETSettings(**settings.to_dict(simplified=True))
+    assert restored.iab_spatial_scheme == "characteristic-segment"
+    assert settings.to_dict(simplified=True)["iab_spatial_scheme"] == (
+        "characteristic-segment"
+    )
+
+    with pytest.raises(ValueError, match="iab_spatial_scheme"):
+        IABConfig(spatial_scheme="flow-upwind")
+    with pytest.raises(ValueError, match="iab_spatial_scheme"):
+        PTSNETSettings(friction_model="unsteady", iab_spatial_scheme="flow-upwind")
+    with pytest.raises(ValueError, match="only applicable"):
+        PTSNETSettings(
+            friction_model="quasi-steady",
+            iab_spatial_scheme="point-centered",
+        )
+
+
 @pytest.mark.parametrize(
     "make",
     [
@@ -331,8 +365,90 @@ def test_config_object_matches_legacy_settings_on_tnet0(tmp_path, monkeypatch):
     )
     np.testing.assert_allclose(configured, legacy, rtol=0, atol=0)
     assert diag_config.model == diag_legacy.model == "unsteady"
+    assert diag_config.iab_spatial_scheme == "point-centered"
     assert diag_config.relative_roughness is not None
     assert np.all(np.isfinite(diag_config.relative_roughness))
+
+
+def test_characteristic_segment_scheme_is_used_and_reported_on_tnet0(
+    tmp_path, monkeypatch
+):
+    centered, centered_diagnostics = _run_tnet0(
+        tmp_path,
+        monkeypatch,
+        "iab-point-centered",
+        settings_extra={"friction_model": "unsteady"},
+    )
+    segmented, segmented_diagnostics = _run_tnet0(
+        tmp_path,
+        monkeypatch,
+        "iab-characteristic-segment",
+        settings_extra={
+            "friction_model": "unsteady",
+            "iab_spatial_scheme": "characteristic-segment",
+        },
+    )
+
+    assert centered_diagnostics.iab_spatial_scheme == "point-centered"
+    assert segmented_diagnostics.iab_spatial_scheme == "characteristic-segment"
+    assert np.all(np.isfinite(segmented))
+    assert np.max(np.abs(segmented - centered)) > 0.0
+
+
+def test_characteristic_segment_rejects_non_aligned_dt_grid(tmp_path, monkeypatch):
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name="iab-nonaligned-dt",
+        inpfile=str(NETWORK_PATH),
+        settings={
+            "time_step": 0.013,
+            "duration": 0.026,
+            "default_wave_speed": 1000.0,
+            "wave_speed_method": "dt",
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+            "friction_model": "unsteady",
+            "iab_spatial_scheme": "characteristic-segment",
+        },
+    )
+
+    with pytest.raises(ValueError, match="characteristic-segment.*aligned"):
+        simulation.initialize()
+
+
+@pytest.mark.parametrize(
+    ("name", "time_step", "spatial_scheme"),
+    [
+        ("iab-aligned-dt", 0.01, "characteristic-segment"),
+        ("iab-point-centered-nonaligned-dt", 0.013, "point-centered"),
+    ],
+)
+def test_characteristic_alignment_constraint_accepts_supported_dt_grids(
+    tmp_path, monkeypatch, name, time_step, spatial_scheme
+):
+    from ptsnet.simulation.sim import PTSNETSimulation
+
+    monkeypatch.chdir(tmp_path)
+    simulation = PTSNETSimulation(
+        workspace_name=name,
+        inpfile=str(NETWORK_PATH),
+        settings={
+            "time_step": time_step,
+            "duration": 2 * time_step,
+            "default_wave_speed": 1000.0,
+            "wave_speed_method": "dt",
+            "warnings_on": False,
+            "show_progress": False,
+            "save_results": False,
+            "friction_model": "unsteady",
+            "iab_spatial_scheme": spatial_scheme,
+        },
+    )
+
+    simulation.initialize()
 
 
 def test_viscosity_changes_unsteady_but_steady_rejects_it(tmp_path, monkeypatch):
@@ -367,6 +483,7 @@ def test_viscosity_changes_unsteady_but_steady_rejects_it(tmp_path, monkeypatch)
     assert diag_steady.kinematic_viscosity is None
     assert diag_steady.iab_k is None
     assert diag_steady.iab_normalization is None
+    assert diag_steady.iab_spatial_scheme is None
     assert diag_steady.relative_roughness is None
     assert diag_steady.calibration_anchored is None
     assert diag_steady.initial_friction_factor is not None
